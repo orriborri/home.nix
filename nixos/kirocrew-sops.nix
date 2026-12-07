@@ -3,13 +3,13 @@
 # NixOS (system-level) sops-nix configuration for the dedicated `kirocrew`
 # service user.
 #
-# On headless/EC2 hosts the gateway runs as a SYSTEM service under the
-# unprivileged `kirocrew` user (see kirocrew-gateway.nix). That user has no
-# home-manager instance and no login session, so the HM sops module
-# (sops.nix, imported under home-manager.users.orre) cannot provision secrets
-# for it. This module fills that gap with system-level sops-nix so the gateway
-# can own the vault git repository end-to-end (Model 2): clone/push over SSH
-# and unlock the git-crypt-encrypted contents.
+# On the EC2 host the system services (vault sync, pasta, obsidian-web,
+# claude-remote) run under unprivileged users with no home-manager instance
+# and no login session, so the HM sops module (sops.nix, imported under
+# home-manager.users.orre) cannot provision secrets for them. This module
+# fills that gap with system-level sops-nix, e.g. so the `kirocrew` user can
+# own the vault git repository end-to-end: clone/push over SSH and unlock the
+# git-crypt-encrypted contents.
 #
 # Design:
 #   * Age private key lives at /var/lib/sops-nix/key.txt, root:root 0400.
@@ -133,50 +133,6 @@
         mode = "0400";
         path = "/var/lib/pasta/secrets/gitlab-token";
         key = "gitlab-token";
-      };
-
-      # ── CFM Tips MCP server AWS credentials ─────────────────────────────────
-      # Read-only AWS keys for the cfm-tips cost-optimization MCP server the
-      # gateway spawns (kirocrew-mcp-servers.nix mcp.json). These belong to a
-      # DEDICATED IAM principal that carries ONLY the consolidated read-only cost
-      # policy from the CFM Tips README — not the instance role, which the gateway
-      # cannot reach (IMDS is blocked by IPAddressDeny). Owned by kirocrew; the
-      # server's launcher (kirocrew-mcp-servers.nix cfmTipsMcpLauncher) reads them
-      # into AWS_* for the server process only.
-      cfm-tips-aws-access-key-id = {
-        owner = config.users.users.kirocrew.name;
-        inherit (config.users.users.kirocrew) group;
-        mode = "0400";
-        path = "/var/lib/kirocrew/secrets/cfm-tips-aws-access-key-id";
-        key = "cfm-tips-aws-access-key-id";
-      };
-      cfm-tips-aws-secret-access-key = {
-        owner = config.users.users.kirocrew.name;
-        inherit (config.users.users.kirocrew) group;
-        mode = "0400";
-        path = "/var/lib/kirocrew/secrets/cfm-tips-aws-secret-access-key";
-        key = "cfm-tips-aws-secret-access-key";
-      };
-
-      # ── Slack MCP server token (gateway) ────────────────────────────────────
-      # A SECOND decrypt target for the SAME sops `slack-bot-token` (the pasta
-      # user gets its own copy above at /var/lib/pasta/secrets/slack-bot-token).
-      # The gateway runs as `kirocrew` and cannot read pasta's 0400 pasta-owned file,
-      # so it needs its own kirocrew-owned copy of the identical secret. Consumed
-      # by the Slack MCP server the gateway spawns: its launcher
-      # (kirocrew-mcp-servers.nix slackMcpLauncher) reads this file into
-      # SLACK_TOKEN for the server process only.
-      #
-      # This is the Slack BOT token (`xoxb-...`); the user token (`xoxp-...`)
-      # was retired. Bot tokens cannot call search.messages, so the MCP's
-      # slack_search_messages tool fails with not_allowed_token_type; history,
-      # users and chat.postMessage work within the bot's scopes.
-      kirocrew-slack-token = {
-        owner = config.users.users.kirocrew.name;
-        inherit (config.users.users.kirocrew) group;
-        mode = "0400";
-        path = "/var/lib/kirocrew/secrets/slack-token";
-        key = "slack-bot-token";
       };
     };
   };

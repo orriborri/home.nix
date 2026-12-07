@@ -55,9 +55,8 @@ let
   obsidianCmd = "${pkgs.obsidian}/bin/obsidian --no-sandbox --disable-gpu";
 
   # Grant the display user write access to vault NOTE CONTENT only, then make
-  # Git internals inaccessible. Mirrors the setfacl cross-user pattern already
-  # used for legacy Kiro access in kirocrew-gateway.nix. Runs as root before
-  # the session starts. Idempotent.
+  # Git internals inaccessible. Runs as root before the session starts.
+  # Idempotent.
   vaultGrant = pkgs.writeShellApplication {
     name = "obsidian-web-vault-grant";
     runtimeInputs = with pkgs; [
@@ -324,7 +323,7 @@ in
           RestartSec = 5;
           TimeoutStopSec = 20;
 
-          # ── systemd hardening (mirrors kirocrew-gateway.nix) ──────────────
+          # ── systemd hardening ─────────────────────────────────────────────
           # Hide operator/other homes; the service keeps its own StateDirectory.
           # Xpra/Obsidian (Electron) need a user namespace for their own sandbox;
           # keep namespaces available but drop other privilege vectors.

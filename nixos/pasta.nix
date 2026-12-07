@@ -3,9 +3,7 @@
 # NixOS module: the Pasta daemon, its periodic vault indexer and external
 # fetch timers, the source build they share, and the ACL grant that lets the
 # pasta user rewrite the vault's .feeds/ directory. Runs under the dedicated
-# `pasta` user; the kb store it writes is read by the kb-mcp server the
-# KiroCrew gateway (kirocrew-gateway.nix) spawns. Split out of
-# kirocrew-services.nix, which keeps the pasta tmpfiles rules.
+# `pasta` user, and owns the tmpfiles rules for its directories.
 #
 # Replaces the Home Manager user service (pasta-service.nix) on headless/EC2
 # hosts, where the workstation module is not imported.
@@ -14,9 +12,8 @@ let
   pastaHome = "/var/lib/pasta";
 
   # The kb store (LanceDB + Tantivy index). Written by the pasta indexer and
-  # read by the kb-mcp server the gateway spawns. Group-readable via the
-  # shared vault-readers group (see kirocrew-security.nix + the tmpfiles rules
-  # in kirocrew-services.nix). Same value as in kirocrew-services.nix.
+  # group-readable via the shared vault-readers group (see
+  # kirocrew-security.nix and the tmpfiles rules below).
   pastaDataDir = "${pastaHome}/data";
 
   # Vault checkout location — kirocrew and pasta read via vault-readers group.
@@ -219,12 +216,8 @@ let
       exec 9>"${pastaHome}/.build.lock"
       flock 9
 
-      # Pin the kb data dir so the indexer (this daemon, HOME=${pastaHome}) and
-      # the kb-mcp server (spawned by the gateway as the kirocrew user with a
-      # different HOME) resolve to the SAME store. pasta reads only
-      # ${pastaHome}/.pasta/config.toml (config_path = $HOME/.pasta/config.toml);
-      # there is no env override, so both users must carry this file. The
-      # kirocrew copy is written by the mcp-config service below.
+      # Pin the kb data dir. pasta reads only $HOME/.pasta/config.toml; there
+      # is no env override.
       mkdir -p "${pastaHome}/.pasta"
       cat > "${pastaHome}/.pasta/config.toml" <<EOF
       [general]
@@ -279,7 +272,7 @@ let
 
       # Link whatever got built into the bin dir. Names per the repo/KiroCrew
       # skill: pasta-backend = indexer daemon, kb = CLI, kb-mcp = MCP stdio
-      # server (spawned by the gateway; see the mcp.json service below).
+      # server.
       for b in pasta-backend kb kb-mcp; do
         if [ -x "$CARGO_TARGET_DIR/release/$b" ]; then
           ln -sfnT "$CARGO_TARGET_DIR/release/$b" "$binDir/$b"
@@ -342,6 +335,15 @@ let
   };
 in
 {
+  # The build script also mkdir -p's these, but declaring them guarantees
+  # ownership and that PASTA_DATA_DIR exists before the daemon starts. The data
+  # dir is setgid and group-owned by vault-readers, so new index files inherit
+  # the group.
+  systemd.tmpfiles.rules = [
+    "d ${pastaHome}/bin 0755 pasta pasta -"
+    "d ${pastaDataDir} 2750 pasta vault-readers -"
+  ];
+
   systemd = {
     services = {
       pasta-feeds-write-access = {
@@ -443,7 +445,7 @@ in
       # `kb sync --source vault` fetches the vault checkout and indexes it into
       # ${pastaDataDir} (Parquet -> LanceDB + Tantivy) — the same store kb-mcp reads.
       # It is credential-free, idempotent ("No new records to sync" when current),
-      # and safe to run on a timer. This keeps the gateway's knowledge base fresh as
+      # and safe to run on a timer. This keeps the knowledge base fresh as
       # the git-crypt vault sync lands new notes, with no manual step.
       pasta-vault-index = {
         description = "Index the vault into the pasta kb store (kb sync --source vault)";

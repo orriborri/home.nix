@@ -58,7 +58,6 @@ let
   manifest = builtins.fromTOML (builtins.readFile ../config/repos.toml);
   skillsTools = import ./kirocrew-skills-package.nix { inherit pkgs; };
   checkoutUpdate = import ./kirocrew-checkout-update.nix { inherit pkgs; };
-  skillsRepo = lib.findFirst (repo: repo.path == "code/mattpocock-skills") null manifest.repos;
   headlessRepos = builtins.filter (
     repo:
     builtins.elem "headless" (
@@ -485,14 +484,8 @@ in
       repo-sync = {
         description = "Update KiroCrew working trees from protected mirrors";
         after = [ "repo-fetch.service" ];
-        onSuccess = [
-          "code-review-graph-sync.service"
-          "kirocrew-skill-sync.service"
-        ];
-        onFailure = [
-          "code-review-graph-sync.service"
-          "kirocrew-skill-sync.service"
-        ];
+        onSuccess = [ "code-review-graph-sync.service" ];
+        onFailure = [ "code-review-graph-sync.service" ];
         serviceConfig = hardening // {
           Type = "oneshot";
           User = "kirocrew";
@@ -588,38 +581,6 @@ in
           RestartSec = 5;
           # SQLite opens graph.db read/write (WAL -shm), even for queries.
           ReadWritePaths = crgWritablePaths;
-        };
-      };
-
-      # Reconcile complete skill directories. Ownership state and recoverable
-      # previous versions live outside the gateway's discovery tree.
-      kirocrew-skill-sync = {
-        description = "Sync agent skills from managed checkouts into KiroCrew";
-        after = [ "repo-sync.service" ];
-        wantedBy = [ ]; # triggered by repo-sync success or failure
-        serviceConfig = hardening // {
-          Type = "oneshot";
-          User = "kirocrew";
-          Group = "kirocrew";
-          UMask = "0022";
-          ExecStart = lib.escapeShellArgs (
-            [
-              "${skillsTools.sync}/bin/kirocrew-skill-sync"
-              "--archive-legacy"
-              "--source"
-              "${destinationFor skillsRepo}/skills"
-              "--destination"
-              "/var/lib/kirocrew/.kiro/crew/skills"
-              "--state"
-              "/var/lib/kirocrew/.kiro/crew/skill-sync/mattpocock"
-            ]
-            ++ lib.optionals (skillsRepo ? revision) [
-              "--revision"
-              skillsRepo.revision
-            ]
-          );
-          ReadOnlyPaths = [ codeDir ];
-          ReadWritePaths = [ "/var/lib/kirocrew" ];
         };
       };
     };

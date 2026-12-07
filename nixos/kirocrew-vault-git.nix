@@ -7,9 +7,8 @@
 # NixOS module: KiroCrew owns the Obsidian vault as a git-crypt-encrypted git
 # repository (Model 2). This replaces the read-only S3 mount at /var/lib/vault.
 #
-# The gateway (kirocrew) reads and writes the vault working tree directly. A
-# clone/unlock service establishes the checkout; a push service commits and
-# pushes the agent's changes.
+# The kirocrew user owns the vault working tree. A clone/unlock service
+# establishes the checkout; a sync service commits and pushes changes.
 #
 # Auth: HTTPS with a GitLab deploy token. The token username and value are
 # provisioned to the kirocrew user as sops secrets (kirocrew-sops.nix). The
@@ -168,7 +167,6 @@ in
         description = "Clone and unlock the KiroCrew git vault";
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
-        before = [ "kirocrew-gateway.service" ];
         wantedBy = [ "multi-user.target" ];
         serviceConfig = hardening // {
           Type = "oneshot";

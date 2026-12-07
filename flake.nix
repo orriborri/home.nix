@@ -86,9 +86,6 @@
       # own leading extras. Order matters to module merging, so each profile
       # keeps its prefix in front of this list.
       workstationModules = [
-        # The KiroCrew gateway (./kirocrew-service.nix and
-        # ./kirocrew-agents-workstation.nix) is off the workstations for now;
-        # re-add both here to bring it back. The checks still cover it.
         ./pasta-service.nix
         ./vault-drive-export.nix
         sops-nix.homeManagerModules.sops
@@ -97,32 +94,22 @@
           kirocrew = {
             enable = true;
             role = "workstation";
-            # Pin the daily source-update timer to the same release the
-            # headless hosts run (./kirocrew-source-tag.nix).
-            sourceTag = kirocrewSourceTag;
           };
         }
       ];
 
       # Shared Home Manager module set for all KiroCrew NixOS outputs.
-      # Imported by VM, EC2, and AMI — keeps them in sync so adding/removing
+      # Imported by EC2 and AMI — keeps them in sync so adding/removing
       # a KiroCrew module means editing one place.
       kirocrewModules = [
         ./home.nix
-        ./packages/kiro.nix
         ./kirocrew-config.nix
-        ./kirocrew-service.nix
         ./pasta-service.nix
         sops-nix.homeManagerModules.sops
         ./sops.nix
         # These outputs run home-manager under NixOS, not on a generic distro.
         { targets.genericLinux.enable = false; }
       ];
-
-      # Pinned KiroCrew release, shared by the workstation and headless outputs
-      # so every host builds the same immutable tag. Bump the one file to
-      # upgrade. See ./kirocrew-source-tag.nix for the rationale.
-      kirocrewSourceTag = import ./kirocrew-source-tag.nix;
     in
     {
       # Export custom libraries
@@ -253,23 +240,12 @@
             modules = [ { nixpkgs.hostPlatform = lib.mkForce "x86_64-linux"; } ];
           };
 
-          # The workstation profiles no longer import the KiroCrew gateway
-          # modules (see workstationModules), so the gateway checks run
-          # against orre with them added back.
-          orreWithGateway = self.homeConfigurations.orre.extendModules {
-            modules = [
-              ./kirocrew-service.nix
-              ./kirocrew-agents-workstation.nix
-            ];
-          };
-
           checkArgs = {
             inherit
               pkgs
               lib
               self
               ec2OnX86
-              orreWithGateway
               ;
           };
         in
@@ -294,7 +270,6 @@
         # Hand-written checks, one file per area.
         // lib.foldl' (acc: f: acc // import f checkArgs) { } [
           ./checks/home.nix
-          ./checks/kirocrew.nix
           ./checks/ec2.nix
           ./checks/nvim.nix
           ./checks/repo.nix
@@ -303,37 +278,6 @@
         ];
 
       # NixOS system configurations
-      #   KiroCrew gateway VM: local QEMU now (`nixos-rebuild build-vm`), EC2 AMI later.
-      #   Reuses this repo's ./home.nix with the same specialArgs as mkHome.
-      nixosConfigurations.kirocrew = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
-        modules = [
-          ./nixos/kirocrew-host.nix
-          ./nixos/kirocrew.nix
-          home-manager.nixosModules.home-manager
-          {
-            home-manager = {
-              useUserPackages = true;
-              extraSpecialArgs = {
-                pkgs-stable = nixpkgs-stable.legacyPackages."x86_64-linux";
-                inherit llm-agents;
-              };
-              users.orre = { ... }: {
-                imports = kirocrewModules;
-                kirocrew = {
-                  enable = true;
-                  role = "headless";
-                  # Pinned to an immutable release tag (single source of truth:
-                  # ./kirocrew-source-tag.nix) so a new upstream release cannot
-                  # deploy itself unreviewed. Set to null to follow newest stable.
-                  sourceTag = kirocrewSourceTag;
-                };
-              };
-            };
-          }
-        ];
-      };
-
       # Live-managed EC2 box (aarch64 / Graviton). Launch the official NixOS AMI,
       # then drive it declaratively:
       #   nixos-rebuild switch --flake .#kirocrew-ec2 \
@@ -359,10 +303,6 @@
                 kirocrew = {
                   enable = true;
                   role = "headless";
-                  # Pinned to an immutable release tag (single source of truth:
-                  # ./kirocrew-source-tag.nix) so a new upstream release cannot
-                  # deploy itself unreviewed. Set to null to follow newest stable.
-                  sourceTag = kirocrewSourceTag;
                 };
               };
             };
@@ -370,9 +310,8 @@
         ];
       };
 
-      # EC2 AMI image built from the SAME container + home modules as the local
-      # VM (nixos-generators, amazon format). Swaps kirocrew-host.nix (QEMU) for
-      # kirocrew-ec2.nix (key-only SSH; amazon profile supplies boot/rootfs).
+      # EC2 AMI image built from the same modules as kirocrew-ec2
+      # (nixos-generators, amazon format; the amazon profile supplies boot/rootfs).
       #   Build:  nix build .#packages.x86_64-linux.kirocrew-ami
       #   Then upload + register — see nixos/kirocrew.md.
       packages.x86_64-linux.kirocrew-ami = nixos-generators.nixosGenerate {
@@ -395,10 +334,6 @@
                 kirocrew = {
                   enable = true;
                   role = "headless";
-                  # Pinned to an immutable release tag (single source of truth:
-                  # ./kirocrew-source-tag.nix) so a new upstream release cannot
-                  # deploy itself unreviewed. Set to null to follow newest stable.
-                  sourceTag = kirocrewSourceTag;
                 };
               };
             };
@@ -429,10 +364,6 @@
                 kirocrew = {
                   enable = true;
                   role = "headless";
-                  # Pinned to an immutable release tag (single source of truth:
-                  # ./kirocrew-source-tag.nix) so a new upstream release cannot
-                  # deploy itself unreviewed. Set to null to follow newest stable.
-                  sourceTag = kirocrewSourceTag;
                 };
               };
             };

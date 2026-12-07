@@ -13,7 +13,7 @@
 let
   cfg = config.kirocrew;
   # On headless/EC2 hosts, Pasta runs as a hardened system service under the
-  # dedicated pasta user (nixos/kirocrew-services.nix). This Home Manager
+  # dedicated pasta user (nixos/pasta.nix). This Home Manager
   # user-level service is available for workstation profiles if needed.
   isPastaHost = cfg.enable && cfg.role == "workstation";
   pastaRoot = "${config.home.homeDirectory}/code/pasta";

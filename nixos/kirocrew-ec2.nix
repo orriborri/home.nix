@@ -14,21 +14,12 @@
     "${modulesPath}/virtualisation/amazon-image.nix"
     ./kirocrew-security.nix
     ./kirocrew-disk-check.nix
-    ./kirocrew-services.nix
-    ./kirocrew-gateway.nix
-    ./kirocrew-1p-relay.nix
     ./pasta.nix
-    ./kirocrew-review-agents.nix
-    ./kirocrew-review-skills.nix
-    ./kirocrew-steering.nix
-    ./kirocrew-assistant.nix
-    ./kirocrew-dev-crew.nix
     ./kirocrew-vault-git.nix
     ./kirocrew-sops.nix
     ./kirocrew-code.nix
     ./kirocrew-obsidian-xpra.nix
     ./kirocrew-ollama.nix
-    ./kirocrew-codex.nix
     ./kirocrew-claude-egress.nix
     ./kirocrew-claude-remote.nix
   ];
@@ -80,15 +71,12 @@
       };
       extraConfig = ''
         XAuthLocation ${pkgs.xauth}/bin/xauth
-        # Allow the launcher's `-R /run/kirocrew-agent/orre-1p.sock` forward
-        # (1Password agent bridge) to replace a stale socket on reconnect.
-        StreamLocalBindUnlink yes
       '';
     };
 
     # ── SSM agent: the box's outbound control channel ──────────────────────────
     # Enables Session Manager (shell), SSH-over-SSM (nixos-rebuild --target-host
-    # via a ProxyCommand), and port-forwarding (dashboard 5476) with ZERO inbound
+    # via a ProxyCommand), and port-forwarding (Obsidian web) with ZERO inbound
     # ports. Requires an instance profile carrying AmazonSSMManagedInstanceCore
     # (attach at launch with --iam-instance-profile). The stock NixOS AMI does not
     # run this agent, so the FIRST rebuild bootstraps it (see nixos/kirocrew.md).
@@ -96,13 +84,9 @@
   };
 
   # ── Memory: compressed RAM swap ────────────────────────────────────────────
-  # A safety net against transient memory spikes. The gateway on the pinned
-  # v0.7.0-insider build can peak >13G under concurrent member load; the box was
-  # resized to t4g.2xlarge (30G) which fits that with headroom, but a spike must
-  # never OOM-kill or crash-loop the gateway again. A swap FILE is not viable —
-  # the root volume is ~99% full — so use zram: compressed, RAM-backed swap that
-  # needs no disk. Sized to 50% of RAM (~15G of compressed backing) so a burst
-  # pages into compressed RAM instead of hitting the wall.
+  # A safety net against transient memory spikes (cargo builds, agent
+  # sessions). zram is compressed, RAM-backed swap that needs no disk. Sized to
+  # 50% of RAM so a burst pages into compressed RAM instead of OOM-killing.
   zramSwap = {
     enable = true;
     algorithm = "zstd";
@@ -114,12 +98,6 @@
   # immutable-user lockout check cannot observe that runtime credential.
   users.allowNoPasswordLogin = true;
   users.mutableUsers = false;
-
-  # ── Note: bwrap sandbox status ─────────────────────────────────────────────
-  # kiro-cli's bwrap (FHS sandbox) fails on some EC2/Amazon virtualisation
-  # environments because mount(/, MS_SLAVE) is blocked. KiroCrew strict sandbox
-  # uses Linux user/mount namespaces instead. If namespace creation fails on the
-  # target instance, the gateway will refuse to start (fail closed).
 
   # ── Packages ───────────────────────────────────────────────────────────────
   environment.systemPackages = with pkgs; [
@@ -141,7 +119,7 @@
   ];
 
   # Vault storage is a git-crypt-encrypted git checkout managed by
-  # kirocrew-vault-git.nix (KiroCrew owns the repo). The former read-only S3
+  # kirocrew-vault-git.nix (the kirocrew user owns the repo). The former read-only S3
   # mount module was removed; see docs/adr/002 for the history.
 
   # zsh as a valid login shell; home-manager (./home.nix) manages its config.

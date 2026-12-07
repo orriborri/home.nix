@@ -3,7 +3,6 @@
   lib,
   self,
   ec2OnX86,
-  orreWithGateway,
   ...
 }:
 {
@@ -127,13 +126,11 @@
   # C17: unit PATHs follow home.username instead of hardcoding orre.
   unit-path-follows-username =
     let
-      other = orreWithGateway.extendModules {
+      other = self.homeConfigurations.orre.extendModules {
         modules = [ { home.username = lib.mkForce "someone"; } ];
       };
       svc = other.config.systemd.user.services;
-      envText = lib.concatStringsSep "\n" (
-        svc.kirocrew.Service.Environment ++ svc.pasta.Service.Environment
-      );
+      envText = lib.concatStringsSep "\n" svc.pasta.Service.Environment;
     in
     pkgs.runCommand "check-unit-path-follows-username"
       {
@@ -145,8 +142,8 @@
           echo "a unit PATH hardcodes per-user/orre" >&2
           exit 1
         fi
-        [ "$(grep -c 'per-user/someone/bin' "$envTextPath")" = 2 ] \
-          || { echo "both units should use per-user/<home.username>/bin" >&2; exit 1; }
+        [ "$(grep -c 'per-user/someone/bin' "$envTextPath")" = 1 ] \
+          || { echo "pasta.service should use per-user/<home.username>/bin" >&2; exit 1; }
         touch $out
       '';
 
@@ -175,21 +172,6 @@
           echo "a zsh file hardcodes /home/orre" >&2
           exit 1
         fi
-        touch $out
-      '';
-
-  # T11: nothing patches the orphaned pipx kirocrew venv; the source
-  # updater (kirocrew-source-build.nix) owns the tzdata pin.
-  no-pipx-tzdata-activation =
-    pkgs.runCommand "check-no-pipx-tzdata-activation"
-      {
-        present = lib.boolToString (orreWithGateway.config.home.activation ? kirocrewTzdata);
-      }
-      ''
-        [ "$present" = false ] || {
-          echo "home.activation.kirocrewTzdata still exists" >&2
-          exit 1
-        }
         touch $out
       '';
 

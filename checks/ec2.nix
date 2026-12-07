@@ -316,4 +316,21 @@
         [ "$wantedBy" = multi-user.target ] || fail "wantedBy is '$wantedBy'"
         touch $out
       '';
+
+  kirocrew-ec2-sops = pkgs.writeText "kirocrew-ec2-sops" ec2OnX86.config.system.activationScripts.setupSecrets.text;
+
+  # repo-sync: a checkout whose only changes are code-review-graph's
+  # own edits is still fast-forwarded; real local work is preserved.
+  checkout-update =
+    pkgs.runCommand "check-checkout-update"
+      {
+        nativeBuildInputs = [
+          pkgs.git
+          (import ../nixos/kirocrew-checkout-update.nix { inherit pkgs; })
+        ];
+      }
+      ''
+        bash ${../nixos/tests/checkout-update.sh}
+        touch $out
+      '';
 }
