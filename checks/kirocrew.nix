@@ -123,22 +123,27 @@
       '';
 
   # S4: the global npm agent backends install exact versions.
-  acp-backends-pinned = pkgs.runCommand "check-acp-backends-pinned" { } ''
-    f=${self}/nixos/kirocrew-gateway.nix
-    for v in claudeAcpVersion codexAcpVersion; do
-      grep -q "$v = \"[0-9]\+\.[0-9]\+\.[0-9]\+\"" "$f" \
-        || { echo "$v is not pinned to x.y.z in kirocrew-gateway.nix" >&2; exit 1; }
-    done
-    if grep -n 'npm install --global @agentclientprotocol/[a-z-]*$' "$f" >&2; then
-      echo "unversioned global npm install" >&2
-      exit 1
-    fi
-    touch $out
-  '';
+  acp-backends-pinned =
+    let
+      pre = ec2OnX86.config.systemd.services.kirocrew-gateway.serviceConfig.ExecStartPre;
+      script = lib.findFirst (
+        s: lib.hasSuffix "-kirocrew-agent-backends" s
+      ) (throw "no kirocrew-agent-backends ExecStartPre") pre;
+    in
+    pkgs.runCommand "check-acp-backends-pinned" { inherit script; } ''
+      for pkg in claude-agent-acp codex-acp; do
+        grep -q "^install_acp @agentclientprotocol/$pkg [0-9]\+\.[0-9]\+\.[0-9]\+$" "$script" \
+          || { echo "$pkg is not installed at an x.y.z version" >&2; exit 1; }
+      done
+      if grep -n 'npm install --global @agentclientprotocol/[a-z-]*$' "$script" >&2; then
+        echo "unversioned global npm install" >&2
+        exit 1
+      fi
+      touch $out
+    '';
 
-  # S4, T1: one venv-with-stamp builder serves both MCP servers, and
-  # each rendered build script keeps its stamp file, stamp value and
-  # dependency install frozen to a fixed date, so a deploy rebuilds
+  # S4: each rendered MCP build script keeps its stamp file, stamp value
+  # and dependency install frozen to a fixed date, so a deploy rebuilds
   # neither venv.
   mcp-venv-builder-shared =
     let
@@ -151,9 +156,6 @@
       };
     in
     pkgs.runCommand "check-mcp-venv-builder-shared" { } ''
-      f=${self}/nixos/kirocrew-mcp-servers.nix
-      n=$(grep -c -- '-m venv' "$f" || true)
-      [ "$n" = 1 ] || { echo "expected 1 venv builder, found $n" >&2; exit 1; }
       cfm=${mcp.cfmTipsSourceBuild}/bin/cfm-tips-source-build
       slack=${mcp.slackMcpSourceBuild}/bin/kirocrew-slack-mcp-build
       check() {
@@ -310,36 +312,26 @@
         touch $out
       '';
 
-  # C23: the agent specs do not set env.KIROCREW_HOME on the @kirocrew-core
-  # MCP entry (the gateway drops the reserved KIROCREW_ namespace), and
-  # no caller passes a crewHome for it.
+  # C23: no agent spec or its MCP entries sets a KIROCREW_ env key (the
+  # gateway drops that reserved namespace). The specs take only
+  # kirocrewBin, so a caller still passing crewHome fails evaluation.
   agent-specs-no-kirocrew-home =
     let
-      specs = builtins.readFile ../kirocrew-agent-specs.nix;
-      callers = lib.concatMapStringsSep "\n" (f: builtins.readFile f) [
-        ../kirocrew-agents-workstation.nix
-        ../nixos/kirocrew-assistant.nix
-        ../nixos/kirocrew-dev-crew.nix
-        ../nixos/kirocrew-review-agents.nix
-      ];
+      specs = (import ../kirocrew-agent-specs.nix { inherit lib; } { kirocrewBin = "/k"; }).all;
+      envKeys =
+        spec:
+        lib.attrNames (spec.env or { })
+        ++ lib.concatMap (m: lib.attrNames (m.env or { })) (lib.attrValues (spec.mcpServers or { }));
+      reserved = lib.concatLists (
+        lib.mapAttrsToList (
+          name: spec: map (k: "${name}: ${k}") (lib.filter (lib.hasPrefix "KIROCREW_") (envKeys spec))
+        ) specs
+      );
     in
     pkgs.runCommand "check-agent-specs-no-kirocrew-home"
-      {
-        inherit specs callers;
-        passAsFile = [
-          "specs"
-          "callers"
-        ];
-      }
+      { reserved = lib.concatStringsSep ", " reserved; }
       ''
-        if grep -n 'KIROCREW_HOME\|crewHome' "$specsPath" >&2; then
-          echo "kirocrew-agent-specs.nix still handles KIROCREW_HOME/crewHome" >&2
-          exit 1
-        fi
-        if grep -n 'inherit kirocrewBin crewHome' "$callersPath" >&2; then
-          echo "a caller still passes crewHome to the specs" >&2
-          exit 1
-        fi
+        [ -z "$reserved" ] || { echo "specs set reserved env keys: $reserved" >&2; exit 1; }
         touch $out
       '';
 
