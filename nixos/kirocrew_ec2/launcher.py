@@ -7,6 +7,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from .aws_resources import AwsResources
 from .models import (
@@ -22,6 +23,7 @@ from .models import (
     KEY_NAME,
     OBSIDIAN_PORT,
     Arguments,
+    AwsIdentity,
     InstanceState,
     LauncherError,
     PreviousInstance,
@@ -34,48 +36,88 @@ from .runtime import AwsCli, CommandRunner, RemoteHost, inherited_environment
 class Launcher:
     """Coordinates user commands across state, AWS resources, and the remote host."""
 
-    def __init__(self, arguments: Arguments, script_dir: Path) -> None:
+    def __init__(
+        self,
+        arguments: Arguments,
+        script_dir: Path,
+        *,
+        store: StateStore,
+        saved_state: InstanceState | None,
+        defaults: dict[str, str],
+        runner: CommandRunner,
+        aws: AwsCli,
+        identity: AwsIdentity,
+        resources: AwsResources,
+        key_file: Path,
+        remote_for: Callable[[str], RemoteHost] | None = None,
+    ) -> None:
         self.arguments = arguments
         self.script_dir = script_dir
         self.flake_dir = script_dir.parent
         self.config_file = script_dir / ".kirocrew-ec2.config"
-        self.store = StateStore(script_dir / ".kirocrew-ec2.json")
-        self.defaults = parse_config(self.config_file)
-        self.saved_state = (
-            self.store.load_for_replacement()
+        self.store = store
+        self.saved_state = saved_state
+        self.defaults = defaults
+        self.runner = runner
+        self.aws = aws
+        self.identity = identity
+        self.resources = resources
+        self.key_file = key_file
+        self.remote_for = remote_for or (
+            lambda instance_id: RemoteHost(runner, aws, instance_id, key_file)
+        )
+        self.instance_type = arguments.instance_type or defaults.get(
+            "DEFAULT_INSTANCE_TYPE", DEFAULT_INSTANCE_TYPE
+        )
+        self.ami = arguments.ami or defaults.get("DEFAULT_AMI", DEFAULT_AMI)
+
+    @classmethod
+    def from_arguments(cls, arguments: Arguments, script_dir: Path) -> Launcher:
+        """Build a Launcher wired to the real AWS CLI, SSM and state file."""
+        config_file = script_dir / ".kirocrew-ec2.config"
+        store = StateStore(script_dir / ".kirocrew-ec2.json")
+        defaults = parse_config(config_file)
+        saved_state = (
+            store.load_for_replacement()
             if arguments.command == "new"
-            else self.store.load()
+            else store.load()
         )
 
-        use_saved = arguments.command != "new" and self.saved_state is not None
-        saved_profile = self.saved_state.profile if self.saved_state else ""
-        saved_region = self.saved_state.region if use_saved else ""
+        use_saved = arguments.command != "new" and saved_state is not None
+        saved_profile = saved_state.profile if saved_state else ""
+        saved_region = saved_state.region if use_saved else ""
         profile = (
             arguments.profile
             or saved_profile
-            or self.defaults.get("DEFAULT_PROFILE", "")
+            or defaults.get("DEFAULT_PROFILE", "")
         )
         region = (
             arguments.region
             or saved_region
-            or self.defaults.get("DEFAULT_REGION", DEFAULT_REGION)
+            or defaults.get("DEFAULT_REGION", DEFAULT_REGION)
         )
         if not profile:
             raise LauncherError(
-                f"No AWS profile specified, saved in {self.store.path}, "
-                f"or configured in {self.config_file}"
+                f"No AWS profile specified, saved in {store.path}, "
+                f"or configured in {config_file}"
             )
 
-        self.instance_type = arguments.instance_type or self.defaults.get(
-            "DEFAULT_INSTANCE_TYPE", DEFAULT_INSTANCE_TYPE
-        )
-        self.ami = arguments.ami or self.defaults.get("DEFAULT_AMI", DEFAULT_AMI)
-        self.key_file = Path.home() / ".ssh" / f"{KEY_NAME}.pem"
-        self.runner = CommandRunner()
-        self.aws = AwsCli(self.runner, profile, region)
-        self.identity = self.aws.identity()
-        self.resources = AwsResources(
-            self.runner, self.aws, self.store, self.identity, self.key_file
+        key_file = Path.home() / ".ssh" / f"{KEY_NAME}.pem"
+        runner = CommandRunner()
+        aws = AwsCli(runner, profile, region)
+        identity = aws.identity()
+        resources = AwsResources(runner, aws, store, identity, key_file)
+        return cls(
+            arguments,
+            script_dir,
+            store=store,
+            saved_state=saved_state,
+            defaults=defaults,
+            runner=runner,
+            aws=aws,
+            identity=identity,
+            resources=resources,
+            key_file=key_file,
         )
 
     # ── Public command dispatch ────────────────────────────────────────────────
@@ -816,7 +858,7 @@ systemctl is-active --quiet code-review-graph-daemon.service
     def _remote(self, state: InstanceState) -> RemoteHost:
         if not state.instance_id:
             raise LauncherError("Cannot connect without an instance ID")
-        return RemoteHost(self.runner, self.aws, state.instance_id, self.key_file)
+        return self.remote_for(state.instance_id)
 
     def _print_result(self, state: InstanceState, failures: list[str]) -> None:
         print(f"\n✓ Done — instance {state.instance_id} is deployed")

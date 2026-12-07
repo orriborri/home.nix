@@ -19,7 +19,7 @@ def main() -> int:
     try:
         arguments = parse_arguments(sys.argv[1:])
         script_dir = Path(__file__).resolve().parent
-        Launcher(arguments, script_dir).run()
+        Launcher.from_arguments(arguments, script_dir).run()
         return 0
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
