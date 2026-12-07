@@ -4,14 +4,15 @@ These cover Obsidian forwarding, reconnect, the missing Session Manager
 plugin case, the age-key bootstrap, Claude Remote Control and the ticket
 commands. They also assert that no Tailscale code path survives.
 
-The tests drive Launcher methods in isolation. Launcher.__init__ talks to AWS,
-so we build a bare instance with object.__new__ and inject only the attributes
-the methods under test touch (script_dir plus a fake RemoteHost).
+Every flow is driven through Launcher.run(), the launcher's only public
+method, with fakes for AWS, the AWS resources and the remote host, and a
+real StateStore in a temporary directory.
 """
 from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,29 +22,171 @@ if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
 from kirocrew_ec2 import launcher as launcher_module
+from kirocrew_ec2.cli import parse_arguments
 from kirocrew_ec2.launcher import Launcher
 from kirocrew_ec2.models import (
     OBSIDIAN_PORT,
+    AwsIdentity,
+    InstanceState,
     LauncherError,
+    StateStore,
 )
 
 
-class FakeRemote:
-    """Records the SSM port-forward calls the launcher makes."""
+def ok(command: str, out: str = "", code: int = 0) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(command, code, out, "")
 
-    def __init__(self) -> None:
-        self.instance_id = "i-test"
-        self.portal_calls: list[tuple[str, str]] = []
+
+class FakeRemote:
+    """Simulates the instance side of every launch-ec2 command.
+
+    `logged_in` / `trusted` are the claude-remote state; the interactive login
+    and trust sessions set them unless `login_creates` / `trust_accepts` is
+    False. The restart script answers "untrusted" until trusted, then
+    "running". `age_keys` lists the age-key paths already on the box.
+    """
+
+    instance_id = "i-test"
+
+    def __init__(
+        self,
+        *,
+        logged_in: bool = True,
+        trusted: bool = True,
+        login_creates: bool = True,
+        trust_accepts: bool = True,
+        enabled: bool = True,
+        crashes: bool = False,
+        analysis: bool = False,
+        sync_report: str = "",
+        age_keys: set[str] | None = None,
+    ) -> None:
+        self.logged_in = logged_in
+        self.trusted = trusted
+        self.login_creates = login_creates
+        self.trust_accepts = trust_accepts
+        self.enabled = enabled
+        self.crashes = crashes
+        self.analysis = analysis
+        self.sync_report = sync_report
+        self.age_keys = age_keys or set()
+        self.commands: list[str] = []
+        self.writes: list[tuple[str, str]] = []
+        self.interactive_calls: list[tuple[str, str]] = []
+        self.portal_calls: list[tuple[str, str | None]] = []
+        # Each portal() call pops the next outcome; an empty list means Ctrl+C.
+        self.portal_outcomes: list[Exception | None] = []
+
+    @property
+    def restarts(self) -> int:
+        return sum("systemctl restart claude-remote" in c for c in self.commands)
+
+    def run(self, user, command, capture=False, check=True, input_text=None):
+        self.commands.append(command)
+        if input_text is not None:
+            self.writes.append((command, input_text))
+        if command.startswith("test -s "):
+            return ok(command, "yes\n" if command.split()[2] in self.age_keys else "no\n")
+        if command.startswith("test -e ") and command.endswith("/analysis.md"):
+            return ok(command, code=0 if self.analysis else 1)
+        if command.startswith("test -e "):
+            return ok(command, code=0 if self.logged_in else 1)
+        if "systemctl start repo-fetch.service" in command:
+            return ok(command, self.sync_report)
+        if "systemctl restart claude-remote" in command:
+            if not self.trusted:
+                return ok(command, "untrusted\n")
+            if not self.enabled:
+                return ok(command, "enable\n")
+            if self.crashes:
+                return ok(command, "failed\nMain process exited, code=exited, status=1/FAILURE\n")
+            return ok(command, "running\nhttps://claude.ai/code/session_x\n")
+        return ok(command)
+
+    def interactive(self, user, command):
+        self.interactive_calls.append((user, command))
+        if "auth login" in command:
+            if self.login_creates:
+                self.logged_in = True
+        elif "remote-control" in command:
+            self.enabled = True
+        elif self.trust_accepts:
+            self.trusted = True
 
     def portal(self, port: str, local_port: str | None = None) -> None:
         self.portal_calls.append((port, local_port))
+        outcome = self.portal_outcomes.pop(0) if self.portal_outcomes else KeyboardInterrupt()
+        if outcome is not None:
+            raise outcome
+
+    def nix_ssh_options(self) -> str:
+        return ""
 
 
-def make_launcher(remote: FakeRemote) -> Launcher:
-    launcher = object.__new__(Launcher)
-    launcher.script_dir = MODULE_ROOT
-    launcher._remote = lambda state: remote  # type: ignore[assignment]
-    return launcher
+class FakeAws:
+    profile = "test"
+    region = "eu-north-1"
+
+    def run(self, *arguments, **kwargs):
+        return ok(" ".join(arguments))
+
+
+class FakeResources:
+    """A running instance whose AWS-side resources already exist."""
+
+    def bind_identity(self, state):
+        return state
+
+    def instance_state(self, instance_id):
+        return "running"
+
+    def wait_for_ssm(self, instance_id):
+        pass
+
+    def ensure_iam(self):
+        pass
+
+    def ensure_key_pair(self):
+        return "key-test", "fp-test"
+
+    def ensure_security_group(self):
+        return "sg-test"
+
+    def attach_security_group(self, instance_id, security_group_id):
+        pass
+
+
+class FakeRunner:
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+
+    def run(self, command, **kwargs):
+        self.commands.append(list(command))
+        return ok(" ".join(command))
+
+
+class LauncherTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.printed = self.enterContext(mock.patch("builtins.print"))
+        self.enterContext(mock.patch.object(launcher_module.time, "sleep"))
+        self.store = StateStore(self.tmp / "state.json")
+        self.store.save(InstanceState(instance_id="i-test", region="eu-north-1", profile="test"))
+
+    def run_launcher(self, argv: list[str], remote: FakeRemote) -> None:
+        Launcher(
+            parse_arguments(argv),
+            MODULE_ROOT,
+            store=self.store,
+            saved_state=self.store.load(),
+            defaults={},
+            runner=FakeRunner(),  # type: ignore[arg-type]
+            aws=FakeAws(),  # type: ignore[arg-type]
+            identity=AwsIdentity("123456789012", "arn:aws:iam::123456789012:user/test"),
+            resources=FakeResources(),  # type: ignore[arg-type]
+            key_file=self.tmp / "key.pem",
+            remote_for=lambda instance_id: remote,  # type: ignore[arg-type,return-value]
+        ).run()
 
 
 class TailscaleRemovalTests(unittest.TestCase):
@@ -66,217 +209,94 @@ class TailscaleRemovalTests(unittest.TestCase):
             self.assertNotIn("7681", text, name)
 
 
-class ObsidianFlowTests(unittest.TestCase):
+class ObsidianTests(LauncherTestCase):
     def setUp(self):
-        self.remote = FakeRemote()
-        self.launcher = make_launcher(self.remote)
-
-    def test_obsidian_uses_ssm_forward_on_local_port(self):
-        forwarded: list[tuple[str, str]] = []
-        self.launcher._forward_with_reconnect = (  # type: ignore
-            lambda remote, rport, lport, *, label: forwarded.append((rport, lport))
-        )
-        opened: list[str] = []
-        self.launcher._open_browser = staticmethod(lambda url: opened.append(url))  # type: ignore
-        with mock.patch.object(launcher_module.shutil, "which", return_value="/usr/bin/smp"):
-            self.launcher._open_obsidian(state=object())
-        self.assertEqual(forwarded, [(OBSIDIAN_PORT, OBSIDIAN_PORT)])
-        self.assertEqual(opened, [f"https://127.0.0.1:{OBSIDIAN_PORT}/"])
-
-    def test_obsidian_requires_session_manager_plugin(self):
-        self.launcher._forward_with_reconnect = (  # type: ignore
-            lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not forward"))
-        )
-        self.launcher._open_browser = staticmethod(lambda url: None)  # type: ignore
-        with mock.patch.object(launcher_module.shutil, "which", return_value=None), \
-             self.assertRaises(LauncherError):
-            self.launcher._open_obsidian(state=object())
-
-
-class ReconnectLoopTests(unittest.TestCase):
-    def setUp(self):
-        self.remote = FakeRemote()
-        self.launcher = make_launcher(self.remote)
-
-    def test_reconnect_reestablishes_then_stops_on_ctrl_c(self):
-        # portal() returns twice (two drops), then Ctrl+C ends the loop.
-        calls = {"n": 0}
-
-        def portal(port, local_port=None):
-            calls["n"] += 1
-            self.remote.portal_calls.append((port, local_port))
-            if calls["n"] >= 3:
-                raise KeyboardInterrupt
-
-        self.remote.portal = portal  # type: ignore
-        # Avoid real backoff sleeps.
-        with mock.patch.object(launcher_module.time, "sleep", return_value=None), \
-             self.assertRaises(KeyboardInterrupt):
-            self.launcher._forward_with_reconnect(
-                self.remote, OBSIDIAN_PORT, OBSIDIAN_PORT, label="Obsidian"
-            )
-        # Re-established the tunnel on each drop before Ctrl+C stopped it.
-        self.assertEqual(len(self.remote.portal_calls), 3)
-        self.assertTrue(
-            all(call == (OBSIDIAN_PORT, OBSIDIAN_PORT) for call in self.remote.portal_calls)
+        super().setUp()
+        self.opened = self.enterContext(mock.patch("webbrowser.open", return_value=True))
+        self.which = self.enterContext(
+            mock.patch.object(launcher_module.shutil, "which", return_value="/usr/bin/smp")
         )
 
-    def test_reconnect_survives_launcher_error_then_retries(self):
-        calls = {"n": 0}
+    def test_forwards_the_obsidian_port_and_opens_the_browser(self):
+        remote = FakeRemote()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_launcher(["obsidian"], remote)
+        self.assertEqual(remote.portal_calls, [(OBSIDIAN_PORT, OBSIDIAN_PORT)])
+        self.opened.assert_called_once_with(f"https://127.0.0.1:{OBSIDIAN_PORT}/")
 
-        def portal(port, local_port=None):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise LauncherError("transient SSM failure")
-            raise KeyboardInterrupt
+    def test_requires_session_manager_plugin(self):
+        self.which.return_value = None
+        remote = FakeRemote()
+        with self.assertRaises(LauncherError):
+            self.run_launcher(["obsidian"], remote)
+        self.assertEqual(remote.portal_calls, [])
 
-        self.remote.portal = portal  # type: ignore
-        with mock.patch.object(launcher_module.time, "sleep", return_value=None), \
-             self.assertRaises(KeyboardInterrupt):
-            self.launcher._forward_with_reconnect(
-                self.remote, OBSIDIAN_PORT, OBSIDIAN_PORT, label="Obsidian"
-            )
-        self.assertEqual(calls["n"], 2)
+    def test_reconnects_after_each_drop_until_ctrl_c(self):
+        remote = FakeRemote()
+        remote.portal_outcomes = [None, None]
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_launcher(["obsidian"], remote)
+        self.assertEqual(remote.portal_calls, [(OBSIDIAN_PORT, OBSIDIAN_PORT)] * 3)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class FakeKeyRemote:
-    """Answers `test -s` probes from a set of present paths; records writes."""
-
-    def __init__(self, present: set[str]) -> None:
-        self.present = present
-        self.writes: list[tuple[str, str]] = []
-
-    def run(self, user, command, capture=False, check=True, input_text=None):
-        if command.startswith("test -s "):
-            path = command.split()[2]
-            out = "yes" if path in self.present else "no"
-            return subprocess.CompletedProcess(command, 0, out + "\n", "")
-        self.writes.append((command, input_text))
-        return subprocess.CompletedProcess(command, 0, "", "")
+    def test_reconnect_survives_a_launcher_error(self):
+        remote = FakeRemote()
+        remote.portal_outcomes = [LauncherError("transient SSM failure")]
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_launcher(["obsidian"], remote)
+        self.assertEqual(len(remote.portal_calls), 2)
 
 
-class AgeKeyBootstrapTests(unittest.TestCase):
+class AgeKeyBootstrapTests(LauncherTestCase):
+    """`rebuild` places the age key before anything else on the box."""
+
     def setUp(self):
-        self.launcher = object.__new__(Launcher)
-        import tempfile
-
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        super().setUp()
         key = self.tmp / ".config" / "sops" / "age" / "keys.txt"
         key.parent.mkdir(parents=True)
         key.write_text("AGE-SECRET-KEY-TEST\n")
         self.enterContext(mock.patch.object(launcher_module.Path, "home", return_value=self.tmp))
         self.enterContext(mock.patch.object(launcher_module.shutil, "which", return_value=None))
 
+    def key_writes(self, remote: FakeRemote) -> list[tuple[str, str]]:
+        return [(c, k) for c, k in remote.writes if "/dev/stdin" in c]
+
     def test_both_present_writes_nothing(self):
-        remote = FakeKeyRemote({path for path, *_ in launcher_module.AGE_KEY_TARGETS})
-        self.launcher._bootstrap_age_key(remote)  # type: ignore[arg-type]
-        self.assertEqual(remote.writes, [])
+        remote = FakeRemote(age_keys={path for path, *_ in launcher_module.AGE_KEY_TARGETS})
+        self.run_launcher(["rebuild"], remote)
+        self.assertEqual(self.key_writes(remote), [])
 
     def test_existing_box_gets_root_only_system_key(self):
         # A box bootstrapped before the move has orre's copy only.
-        remote = FakeKeyRemote({"/home/orre/.config/sops/age/keys.txt"})
-        self.launcher._bootstrap_age_key(remote)  # type: ignore[arg-type]
-        self.assertEqual(len(remote.writes), 1)
-        command, key = remote.writes[0]
+        remote = FakeRemote(age_keys={"/home/orre/.config/sops/age/keys.txt"})
+        self.run_launcher(["rebuild"], remote)
+        writes = self.key_writes(remote)
+        self.assertEqual(len(writes), 1)
+        command, key = writes[0]
         self.assertIn("install -d -m 700 -o root -g root /var/lib/sops-nix;", command)
         self.assertIn("install -m 400 -o root -g root /dev/stdin /var/lib/sops-nix/key.txt", command)
         self.assertEqual(key, "AGE-SECRET-KEY-TEST\n")
 
     def test_fresh_box_gets_both_copies(self):
-        remote = FakeKeyRemote(set())
-        self.launcher._bootstrap_age_key(remote)  # type: ignore[arg-type]
-        targets = [command.rsplit(" ", 1)[1] for command, _ in remote.writes]
+        remote = FakeRemote()
+        self.run_launcher(["rebuild"], remote)
+        writes = self.key_writes(remote)
+        targets = [command.rsplit(" ", 1)[1] for command, _ in writes]
         self.assertEqual(
             targets,
             ["/home/orre/.config/sops/age/keys.txt", "/var/lib/sops-nix/key.txt"],
         )
-        self.assertIn("-o orre -g users", remote.writes[0][0])
+        self.assertIn("-o orre -g users", writes[0][0])
 
     def test_no_key_available_raises(self):
         (self.tmp / ".config" / "sops" / "age" / "keys.txt").unlink()
-        with self.assertRaises(launcher_module.LauncherError):
-            self.launcher._bootstrap_age_key(FakeKeyRemote(set()))  # type: ignore[arg-type]
+        with self.assertRaises(LauncherError):
+            self.run_launcher(["rebuild"], FakeRemote())
 
 
-class FakeClaudeRemote:
-    """Simulates the instance side of `launch-ec2 claude`.
-
-    `logged_in` / `trusted` are the instance state; the interactive login and
-    trust sessions set them unless `login_creates` / `trust_accepts` is False.
-    The restart script answers "untrusted" until trusted, then "running".
-    """
-
-    def __init__(
-        self,
-        *,
-        logged_in: bool,
-        trusted: bool = True,
-        login_creates: bool = True,
-        trust_accepts: bool = True,
-        enabled: bool = True,
-        crashes: bool = False,
-    ) -> None:
-        self.logged_in = logged_in
-        self.trusted = trusted
-        self.login_creates = login_creates
-        self.trust_accepts = trust_accepts
-        self.enabled = enabled
-        self.crashes = crashes
-        self.commands: list[str] = []
-        self.interactive_calls: list[tuple[str, str]] = []
-
-    @property
-    def restarts(self) -> int:
-        return sum("systemctl restart claude-remote" in c for c in self.commands)
-
-    def run(self, user, command, capture=False, check=True, input_text=None):
-        self.commands.append(command)
-        if command.startswith("test -e ") and command.endswith("/analysis.md"):
-            code = 0 if getattr(self, "analysis", False) else 1
-            return subprocess.CompletedProcess(command, code, "", "")
-        if command.startswith("test -e "):
-            code = 0 if self.logged_in else 1
-            return subprocess.CompletedProcess(command, code, "", "")
-        if "systemctl start repo-fetch.service" in command:
-            out = getattr(self, "sync_report", "")
-            return subprocess.CompletedProcess(command, 0, out, "")
-        if "systemctl restart claude-remote" in command:
-            if not self.trusted:
-                out = "untrusted\n"
-            elif not self.enabled:
-                out = "enable\n"
-            elif self.crashes:
-                out = "failed\nMain process exited, code=exited, status=1/FAILURE\n"
-            else:
-                out = "running\nhttps://claude.ai/code/session_x\n"
-            return subprocess.CompletedProcess(command, 0, out, "")
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    def interactive(self, user, command):
-        self.interactive_calls.append((user, command))
-        if "auth login" in command:
-            if self.login_creates:
-                self.logged_in = True
-        elif "remote-control" in command:
-            self.enabled = True
-        elif self.trust_accepts:
-            self.trusted = True
-
-
-class ClaudeRemoteFlowTests(unittest.TestCase):
-    def _run(self, remote: FakeClaudeRemote) -> None:
-        launcher = object.__new__(Launcher)
-        launcher._remote = lambda state: remote  # type: ignore[assignment]
-        with mock.patch("builtins.print"):
-            launcher._open_claude(object())
-
+class ClaudeRemoteTests(LauncherTestCase):
     def test_logs_in_then_starts_service_when_credentials_missing(self):
-        remote = FakeClaudeRemote(logged_in=False)
-        self._run(remote)
+        remote = FakeRemote(logged_in=False)
+        self.run_launcher(["claude"], remote)
         self.assertEqual(len(remote.interactive_calls), 1)
         user, command = remote.interactive_calls[0]
         self.assertEqual(user, "root")
@@ -286,20 +306,20 @@ class ClaudeRemoteFlowTests(unittest.TestCase):
         self.assertEqual(remote.restarts, 1)
 
     def test_skips_login_when_already_logged_in(self):
-        remote = FakeClaudeRemote(logged_in=True)
-        self._run(remote)
+        remote = FakeRemote(logged_in=True)
+        self.run_launcher(["claude"], remote)
         self.assertEqual(remote.interactive_calls, [])
         self.assertEqual(remote.restarts, 1)
 
     def test_failed_login_raises_and_does_not_start_service(self):
-        remote = FakeClaudeRemote(logged_in=False, login_creates=False)
+        remote = FakeRemote(logged_in=False, login_creates=False)
         with self.assertRaises(LauncherError):
-            self._run(remote)
+            self.run_launcher(["claude"], remote)
         self.assertEqual(remote.restarts, 0)
 
     def test_untrusted_workspace_opens_claude_there_then_restarts(self):
-        remote = FakeClaudeRemote(logged_in=True, trusted=False)
-        self._run(remote)
+        remote = FakeRemote(logged_in=True, trusted=False)
+        self.run_launcher(["claude"], remote)
         self.assertEqual(len(remote.interactive_calls), 1)
         _, command = remote.interactive_calls[0]
         self.assertIn("cd /var/lib/claude-remote/workspace", command)
@@ -307,8 +327,8 @@ class ClaudeRemoteFlowTests(unittest.TestCase):
         self.assertEqual(remote.restarts, 2)
 
     def test_trust_then_enable_prompts_are_each_answered_once(self):
-        remote = FakeClaudeRemote(logged_in=True, trusted=False, enabled=False)
-        self._run(remote)
+        remote = FakeRemote(logged_in=True, trusted=False, enabled=False)
+        self.run_launcher(["claude"], remote)
         commands = [c for _, c in remote.interactive_calls]
         self.assertEqual(len(commands), 2)
         self.assertNotIn("remote-control", commands[0])
@@ -319,104 +339,95 @@ class ClaudeRemoteFlowTests(unittest.TestCase):
         self.assertEqual(len(stops), 2)
 
     def test_declined_trust_raises(self):
-        remote = FakeClaudeRemote(logged_in=True, trusted=False, trust_accepts=False)
+        remote = FakeRemote(logged_in=True, trusted=False, trust_accepts=False)
         with self.assertRaises(LauncherError):
-            self._run(remote)
+            self.run_launcher(["claude"], remote)
 
     def test_crash_loop_is_reported_not_called_running(self):
-        remote = FakeClaudeRemote(logged_in=True, crashes=True)
+        remote = FakeRemote(logged_in=True, crashes=True)
         with self.assertRaises(LauncherError) as caught:
-            self._run(remote)
+            self.run_launcher(["claude"], remote)
         self.assertIn("Main process exited", str(caught.exception))
 
 
 class ClaudeCommandParseTests(unittest.TestCase):
     def test_claude_is_a_command(self):
-        from kirocrew_ec2.cli import parse_arguments
-
         self.assertEqual(parse_arguments(["claude"]).command, "claude")
         self.assertEqual(parse_arguments(["--claude"]).command, "claude")
 
 
 class TicketCommandParseTests(unittest.TestCase):
     def test_analyze_takes_a_ticket_id(self):
-        from kirocrew_ec2.cli import parse_arguments
-
         arguments = parse_arguments(["analyze", "RP-123"])
         self.assertEqual(arguments.command, "analyze")
         self.assertEqual(arguments.ticket, "RP-123")
 
     def test_analyze_without_a_ticket_fails_before_connecting(self):
-        from kirocrew_ec2.cli import parse_arguments
-
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             parse_arguments(["analyze"])
 
     def test_malformed_ticket_is_refused(self):
-        from kirocrew_ec2.cli import parse_arguments
-
         for bad in ("rp-123", "RP123", "RP-", "RP-1;reboot"):
             with self.subTest(bad=bad), self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 parse_arguments(["analyze", bad])
 
     def test_other_commands_take_no_ticket(self):
-        from kirocrew_ec2.cli import parse_arguments
-
         self.assertIsNone(parse_arguments(["claude"]).ticket)
 
+    def test_implement_takes_a_ticket_id(self):
+        arguments = parse_arguments(["implement", "RP-123"])
+        self.assertEqual((arguments.command, arguments.ticket), ("implement", "RP-123"))
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            parse_arguments(["implement", "rp-123"])
 
-class TicketSessionFlowTests(unittest.TestCase):
-    def _run(self, remote: FakeClaudeRemote) -> None:
-        launcher = object.__new__(Launcher)
-        launcher._remote = lambda state: remote  # type: ignore[assignment]
-        launcher.arguments = mock.Mock(command="analyze", ticket="RP-123")
-        with mock.patch("builtins.print"):
-            launcher._open_ticket_session(object(), "analyze-ticket")
 
+class AnalyzeTests(LauncherTestCase):
     def test_runs_the_skill_in_the_sandboxed_session(self):
-        remote = FakeClaudeRemote(logged_in=True)
-        self._run(remote)
+        remote = FakeRemote(logged_in=True)
+        self.run_launcher(["analyze", "RP-123"], remote)
         self.assertEqual(
             remote.interactive_calls,
             [("root", "/run/current-system/sw/bin/claude-remote-session RP-123 analyze-ticket")],
         )
 
     def test_refuses_before_login(self):
-        remote = FakeClaudeRemote(logged_in=False)
+        remote = FakeRemote(logged_in=False)
         with self.assertRaises(LauncherError) as caught:
-            self._run(remote)
+            self.run_launcher(["analyze", "RP-123"], remote)
         self.assertIn("launch-ec2 claude", str(caught.exception))
         self.assertEqual(remote.interactive_calls, [])
 
+    def test_syncs_repos_and_graphs_before_the_session(self):
+        remote = FakeRemote(logged_in=True)
+        self.run_launcher(["analyze", "RP-123"], remote)
+        sync = [c for c in remote.commands if "systemctl start repo-fetch.service" in c]
+        self.assertEqual(len(sync), 1)
+        self.assertIn("repo-sync.service code-review-graph-sync.service", sync[0])
+        self.assertEqual(len(remote.interactive_calls), 1)
 
-class ImplementCommandTests(unittest.TestCase):
-    def test_implement_takes_a_ticket_id(self):
-        from kirocrew_ec2.cli import parse_arguments
+    def test_reports_repos_the_sync_left_stale(self):
+        remote = FakeRemote(
+            logged_in=True,
+            sync_report="Skipping dirty checkout (preserved, not reset): mononode\n",
+        )
+        self.run_launcher(["analyze", "RP-123"], remote)
+        output = " ".join(str(c) for c in self.printed.call_args_list)
+        self.assertIn("mononode", output)
+        self.assertIn("stale", output)
+        self.assertEqual(len(remote.interactive_calls), 1)
 
-        arguments = parse_arguments(["implement", "RP-123"])
-        self.assertEqual((arguments.command, arguments.ticket), ("implement", "RP-123"))
-        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
-            parse_arguments(["implement", "rp-123"])
 
-    def _run(self, remote: FakeClaudeRemote) -> None:
-        launcher = object.__new__(Launcher)
-        launcher._remote = lambda state: remote  # type: ignore[assignment]
-        launcher.arguments = mock.Mock(command="implement", ticket="RP-123")
-        with mock.patch("builtins.print"):
-            launcher._open_implement(object())
-
+class ImplementTests(LauncherTestCase):
     def test_refuses_without_analysis(self):
-        remote = FakeClaudeRemote(logged_in=True)
-        remote.analysis = False
+        remote = FakeRemote(logged_in=True, analysis=False)
         with self.assertRaises(LauncherError) as caught:
-            self._run(remote)
+            self.run_launcher(["implement", "RP-123"], remote)
         self.assertIn("launch-ec2 analyze RP-123", str(caught.exception))
         self.assertEqual(remote.interactive_calls, [])
 
     def test_runs_implement_ticket_when_analysis_exists(self):
-        remote = FakeClaudeRemote(logged_in=True)
-        remote.analysis = True
-        self._run(remote)
+        remote = FakeRemote(logged_in=True, analysis=True)
+        self.run_launcher(["implement", "RP-123"], remote)
         self.assertIn(
             "test -e /var/lib/claude-remote/workspace/RP-123/analysis.md", remote.commands
         )
@@ -426,28 +437,5 @@ class ImplementCommandTests(unittest.TestCase):
         )
 
 
-class TicketSessionSyncTests(unittest.TestCase):
-    def _run(self, remote: FakeClaudeRemote) -> mock.Mock:
-        launcher = object.__new__(Launcher)
-        launcher._remote = lambda state: remote  # type: ignore[assignment]
-        launcher.arguments = mock.Mock(command="analyze", ticket="RP-123")
-        with mock.patch("builtins.print") as printed:
-            launcher._open_ticket_session(object(), "analyze-ticket")
-        return printed
-
-    def test_syncs_repos_and_graphs_before_the_session(self):
-        remote = FakeClaudeRemote(logged_in=True)
-        self._run(remote)
-        sync = [c for c in remote.commands if "systemctl start repo-fetch.service" in c]
-        self.assertEqual(len(sync), 1)
-        self.assertIn("repo-sync.service code-review-graph-sync.service", sync[0])
-        self.assertEqual(len(remote.interactive_calls), 1)
-
-    def test_reports_repos_the_sync_left_stale(self):
-        remote = FakeClaudeRemote(logged_in=True)
-        remote.sync_report = "Skipping dirty checkout (preserved, not reset): mononode\n"
-        printed = self._run(remote)
-        output = " ".join(str(c) for c in printed.call_args_list)
-        self.assertIn("mononode", output)
-        self.assertIn("stale", output)
-        self.assertEqual(len(remote.interactive_calls), 1)
+if __name__ == "__main__":
+    unittest.main()
