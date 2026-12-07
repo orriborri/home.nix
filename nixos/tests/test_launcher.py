@@ -89,7 +89,7 @@ class FakeRemote:
             return ok(command, "yes\n" if command.split()[2] in self.age_keys else "no\n")
         if command.startswith("test -e ") and command.endswith("/analysis.md"):
             return ok(command, code=0 if self.analysis else 1)
-        if command.startswith("test -e "):
+        if "claude auth status" in command:
             return ok(command, code=0 if self.logged_in else 1)
         if "systemctl start repo-fetch.service" in command:
             return ok(command, self.sync_report)
@@ -294,7 +294,7 @@ class AgeKeyBootstrapTests(LauncherTestCase):
 
 
 class ClaudeRemoteTests(LauncherTestCase):
-    def test_logs_in_then_starts_service_when_credentials_missing(self):
+    def test_logs_in_then_starts_service_when_logged_out(self):
         remote = FakeRemote(logged_in=False)
         self.run_launcher(["claude"], remote)
         self.assertEqual(len(remote.interactive_calls), 1)

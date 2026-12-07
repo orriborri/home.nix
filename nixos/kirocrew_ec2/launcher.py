@@ -15,7 +15,6 @@ from .models import (
     DEFAULT_AMI,
     DEFAULT_INSTANCE_TYPE,
     DEFAULT_REGION,
-    CLAUDE_REMOTE_CREDENTIALS,
     CLAUDE_REMOTE_PROXY,
     CLAUDE_REMOTE_SESSION,
     CLAUDE_REMOTE_SETTLE_SECS,
@@ -31,6 +30,14 @@ from .models import (
     parse_config,
 )
 from .runtime import AwsCli, CommandRunner, RemoteHost, inherited_environment
+
+# Runs a command as the claude-remote uid through the egress proxy, its only
+# route out.
+AS_CLAUDE_REMOTE = (
+    "sudo -u claude-remote -H env "
+    f"HTTPS_PROXY={CLAUDE_REMOTE_PROXY} HTTP_PROXY={CLAUDE_REMOTE_PROXY} "
+)
+CLAUDE = "/run/current-system/sw/bin/claude"
 
 
 class Launcher:
@@ -480,23 +487,16 @@ class Launcher:
         through the egress proxy, the uid's only route out.
         """
         remote = self._remote(state)
-        as_claude = (
-            "sudo -u claude-remote -H env "
-            f"HTTPS_PROXY={CLAUDE_REMOTE_PROXY} HTTP_PROXY={CLAUDE_REMOTE_PROXY} "
-        )
-        claude = "/run/current-system/sw/bin/claude"
+        as_claude, claude = AS_CLAUDE_REMOTE, CLAUDE
 
-        def logged_in() -> bool:
-            return self._remote_exists(remote, CLAUDE_REMOTE_CREDENTIALS)
-
-        if not logged_in():
+        if not self._claude_logged_in(remote):
             print("\n» Logging in Claude for the claude-remote user...")
             print("  Open the printed URL on this machine and paste the code back.")
             remote.interactive("root", f"{as_claude}{claude} auth login")
-            if not logged_in():
+            if not self._claude_logged_in(remote):
                 raise LauncherError(
-                    "Claude login did not complete; no credentials at "
-                    f"{CLAUDE_REMOTE_CREDENTIALS}"
+                    "Claude login did not complete; `claude auth status` "
+                    "still reports logged out"
                 )
 
         # One-time prompts the unit cannot answer without a terminal. Each is
@@ -550,7 +550,7 @@ class Launcher:
         It reuses the uid's login, so `launch-ec2 claude` must have run once.
         """
         remote = self._remote(state)
-        if not self._remote_exists(remote, CLAUDE_REMOTE_CREDENTIALS):
+        if not self._claude_logged_in(remote):
             raise LauncherError(
                 "claude-remote is not logged in; run 'launch-ec2 claude' first"
             )
@@ -598,6 +598,13 @@ journalctl -u repo-fetch -u repo-sync --since "@$since" -o cat \\
                 print(f"    {line}")
         else:
             print("  ✓ All checkouts are on the latest default branch")
+
+    @staticmethod
+    def _claude_logged_in(remote: RemoteHost) -> bool:
+        # The credentials file outlives an expired or revoked login; `auth
+        # status` exits non-zero once claude has dropped it.
+        probe = f"{AS_CLAUDE_REMOTE}{CLAUDE} auth status >/dev/null"
+        return remote.run("root", probe, capture=True, check=False).returncode == 0
 
     @staticmethod
     def _remote_exists(remote: RemoteHost, path: str) -> bool:
