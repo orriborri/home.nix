@@ -91,35 +91,24 @@ in
         ''
       );
 
-      # Clone repos declared in config/repos.toml (idempotent -- skips existing)
-      # Reads from the XDG path placed by kirocrew-config.nix.
-      # Filters by kirocrew.role ('targets' per repo) and honours 'shallow' for clone
-      # depth. The role is passed in explicitly: activation does not source
-      # hm-session-vars.sh, so KIROCREW_ROLE from sessionVariables is not set here.
+      # Clone this role's repos (idempotent -- skips existing), honouring
+      # 'shallow' for clone depth. Reads the list kirocrew-config.nix ships.
       cloneRepos = lib.mkIf (config.kirocrew.enable && config.readpeak.enable) (
         lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-              MANIFEST="$HOME/.config/kirocrew/repos.toml"
+              MANIFEST="$HOME/.config/kirocrew/repos.json"
               if [ -f "$MANIFEST" ]; then
-                PATH=/usr/bin:${pkgs.openssh}/bin:$PATH KIROCREW_ROLE=${lib.escapeShellArg config.kirocrew.role} ${pkgs.python3}/bin/python3 -c "
-          import tomllib, os, subprocess, sys
-          with open(sys.argv[1], 'rb') as f:
-              data = tomllib.load(f)
+                PATH=/usr/bin:${pkgs.openssh}/bin:$PATH ${pkgs.python3}/bin/python3 -c "
+          import json, os, subprocess, sys
+          with open(sys.argv[1]) as f:
+              repos = json.load(f)
           home = os.path.expanduser('~')
-          role = os.environ.get('KIROCREW_ROLE', 'workstation')
           git = sys.argv[2]
-          for repo in data.get('repos', []):
-              targets = repo.get('targets', ['workstation', 'headless'])
-              if role not in targets:
-                  continue
-              # The pinned skills checkout is installed by its supervised service.
-              if repo.get('revision') and repo['path'] == 'code/mattpocock-skills':
-                  continue
+          for repo in repos:
               target = os.path.join(home, repo['path'])
               if not os.path.isdir(target):
                   os.makedirs(os.path.dirname(target), exist_ok=True)
-                  shallow = repo.get('shallow', True)
                   cmd = [git, 'clone']
-                  if shallow:
+                  if repo['shallow']:
                       cmd += ['--depth=1']
                   cmd += [repo['remote'], target]
                   print(f'Cloning {repo[\"remote\"]} -> {target}')
@@ -136,19 +125,15 @@ in
       crgRegisterRepos = lib.mkIf (config.kirocrew.enable && config.readpeak.enable) (
         lib.hm.dag.entryAfter [ "cloneRepos" "uvTools" ] ''
               CRG="$HOME/.local/bin/code-review-graph"
-              MANIFEST="$HOME/.config/kirocrew/repos.toml"
+              MANIFEST="$HOME/.config/kirocrew/repos.json"
               if [ -x "$CRG" ] && [ -f "$MANIFEST" ]; then
-                KIROCREW_ROLE=${lib.escapeShellArg config.kirocrew.role} ${pkgs.python3}/bin/python3 -c "
-          import tomllib, os, subprocess, sys
-          with open(sys.argv[1], 'rb') as f:
-              repos = tomllib.load(f).get('repos', [])
+                ${pkgs.python3}/bin/python3 -c "
+          import json, os, subprocess, sys
+          with open(sys.argv[1]) as f:
+              repos = json.load(f)
           home = os.path.expanduser('~')
           crg = sys.argv[2]
-          role = os.environ.get('KIROCREW_ROLE', 'workstation')
           for repo in repos:
-              targets = repo.get('targets', ['workstation', 'headless'])
-              if role not in targets:
-                  continue
               target = os.path.join(home, repo['path'])
               if os.path.isdir(os.path.join(target, '.git')):
                   result = subprocess.run([crg, 'register', target], capture_output=True, text=True)

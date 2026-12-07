@@ -25,13 +25,12 @@ let
   # Skills every session loads (agent-pipeline issue 05). Matt Pocock's come
   # from the checkout repo-sync keeps at the revision pinned in repos.toml;
   # read-only inside the unit (ProtectSystem=strict).
-  manifest = builtins.fromTOML (builtins.readFile ../config/repos.toml);
+  manifest = import ../repo-manifest.nix { inherit lib; };
   mattpocock = lib.findFirst (
     repo: repo.path == "code/mattpocock-skills"
   ) (throw "repos.toml has no code/mattpocock-skills entry") manifest.repos;
-  # Same layout as destinationFor in kirocrew-code.nix.
   mattpocockSkill =
-    name: "/var/lib/code/${lib.removePrefix "code/" mattpocock.path}/skills/engineering/${name}";
+    name: "${manifest.destinationFor "/var/lib/code" mattpocock}/skills/engineering/${name}";
   # Our own skills ship from ./claude-remote-skills in the store.
   ownSkill = name: ./claude-remote-skills + "/${name}";
   skills = pkgs.linkFarm "claude-remote-skills" (

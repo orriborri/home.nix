@@ -12,15 +12,7 @@
 # gone; it never deletes a worktree that still exists.
 let
   inherit (config.kirocrew) role;
-  repos = builtins.filter (
-    r:
-    builtins.elem role (
-      r.targets or [
-        "workstation"
-        "headless"
-      ]
-    )
-  ) (builtins.fromTOML (builtins.readFile ./config/repos.toml)).repos;
+  repos = (import ./repo-manifest.nix { inherit lib; }).reposFor role;
   prune = pkgs.writeShellApplication {
     name = "git-worktree-prune";
     runtimeInputs = [ pkgs.git ];

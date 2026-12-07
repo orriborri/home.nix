@@ -228,4 +228,52 @@
     nixfmt --check $(find . -name '*.nix')
     touch $out
   '';
+
+  # repo-manifest.nix fills the field defaults, filters by role and lays out
+  # checkout paths; every manifest consumer relies on these three rules.
+  repo-manifest-rules =
+    let
+      manifest = import ../repo-manifest.nix {
+        inherit lib;
+        file = builtins.toFile "repos.toml" ''
+          [[repos]]
+          remote = "https://example.com/a.git"
+          path = "code/team/a"
+
+          [[repos]]
+          remote = "https://example.com/b.git"
+          path = "code/b"
+          targets = ["headless"]
+          shallow = false
+          graph = false
+        '';
+      };
+      a = builtins.elemAt manifest.repos 0;
+      b = builtins.elemAt manifest.repos 1;
+      expect =
+        name: got: want:
+        lib.assertMsg (got == want) "${name}: got ${builtins.toJSON got}, want ${builtins.toJSON want}";
+    in
+    assert expect "defaults" { inherit (a) targets shallow graph; } {
+      targets = [
+        "workstation"
+        "headless"
+      ];
+      shallow = true;
+      graph = true;
+    };
+    assert expect "explicit values win" { inherit (b) targets shallow graph; } {
+      targets = [ "headless" ];
+      shallow = false;
+      graph = false;
+    };
+    assert expect "workstation filter" (map (r: r.path) (manifest.reposFor "workstation")) [
+      "code/team/a"
+    ];
+    assert expect "headless filter" (map (r: r.path) (manifest.reposFor "headless")) [
+      "code/team/a"
+      "code/b"
+    ];
+    assert expect "destinationFor" (manifest.destinationFor "/var/lib/code" a) "/var/lib/code/team/a";
+    pkgs.writeText "check-repo-manifest-rules" "ok";
 }

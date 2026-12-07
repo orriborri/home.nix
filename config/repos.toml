@@ -1,5 +1,5 @@
-# Declarative repo manifest -- consumed by both local home-manager activation
-# and the KiroCrew EC2 launcher. Single source of truth for all hosts.
+# Declarative repo manifest -- the single source of truth for all hosts. Read
+# only through repo-manifest.nix, which applies the defaults below.
 #
 # Fields:
 #   remote  (required) — Git SSH or HTTPS URL
@@ -104,6 +104,6 @@ path = "code/pasta"
 [[repos]]
 remote = "https://github.com/mattpocock/skills.git"
 path = "code/mattpocock-skills"
-targets = ["workstation", "headless"]
+targets = ["headless"]
 revision = "3cca18b368ae95cdbdebbff572ccafa662551015"
 graph = false

@@ -200,7 +200,7 @@ in
     ./utilities.nix
     ./security.nix
     ./aidlc.nix
-    # KiroCrew declarative config (options + repos.toml + known_hosts)
+    # KiroCrew declarative config (options + repo list + known_hosts)
     ./kirocrew-config.nix
     # Services
     ./gpg-agent.nix

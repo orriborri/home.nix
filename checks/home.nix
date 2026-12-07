@@ -100,14 +100,9 @@
       ''
         export HOME=$TMPDIR/home
         mkdir -p $HOME/.config/kirocrew $HOME/.local/bin $HOME/code/ok/.git
-        cat > $HOME/.config/kirocrew/repos.toml <<'EOF'
-        [[repos]]
-        remote = "file:///nonexistent/broken.git"
-        path = "code/broken/repo"
-
-        [[repos]]
-        remote = "file:///nonexistent/ok.git"
-        path = "code/ok"
+        cat > $HOME/.config/kirocrew/repos.json <<'EOF'
+        [{"remote": "file:///nonexistent/broken.git", "path": "code/broken/repo", "shallow": true},
+         {"remote": "file:///nonexistent/ok.git", "path": "code/ok", "shallow": true}]
         EOF
         printf '#!/bin/sh\necho "crg exploded" >&2\nexit 3\n' > $HOME/.local/bin/code-review-graph
         chmod +x $HOME/.local/bin/code-review-graph

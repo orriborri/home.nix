@@ -36,9 +36,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # Place the repo manifest at a well-known XDG path.
-    # Both local activation and the EC2 launcher consume this file.
-    xdg.configFile."kirocrew/repos.toml".source = ./config/repos.toml;
+    # This role's repos from the manifest, defaults applied, for the clone and
+    # crg-register activation scripts (development.nix).
+    xdg.configFile."kirocrew/repos.json".text = builtins.toJSON (
+      (import ./repo-manifest.nix { inherit lib; }).reposFor cfg.role
+    );
 
     # Declarative SSH known_hosts for Git forges.
     # Replaces the launcher's imperative known_hosts injection.

@@ -55,23 +55,15 @@ let
     "list_repos_tool"
     "cross_repo_search_tool"
   ];
-  manifest = builtins.fromTOML (builtins.readFile ../config/repos.toml);
+  manifest = import ../repo-manifest.nix { inherit lib; };
   skillsTools = import ./kirocrew-skills-package.nix { inherit pkgs; };
   checkoutUpdate = import ./kirocrew-checkout-update.nix { inherit pkgs; };
-  headlessRepos = builtins.filter (
-    repo:
-    builtins.elem "headless" (
-      repo.targets or [
-        "workstation"
-        "headless"
-      ]
-    )
-  ) manifest.repos;
-  destinationFor = repo: "${codeDir}/${lib.removePrefix "code/" repo.path}";
-  worktreeFor = repo: "${codeDir}/wt/${lib.removePrefix "code/" repo.path}";
+  headlessRepos = manifest.reposFor "headless";
+  destinationFor = manifest.destinationFor codeDir;
+  worktreeFor = manifest.destinationFor "${codeDir}/wt";
   # Repos the Code Review Graph should index. Opt out per-repo with
   # `graph = false` in repos.toml (e.g. skill/doc repos that aren't code).
-  graphedRepos = builtins.filter (repo: (repo.graph or true) != false) headlessRepos;
+  graphedRepos = builtins.filter (repo: repo.graph) headlessRepos;
   # All intermediate parent directories of the per-repo worktree dirs
   # (e.g. "readpeak" for "readpeak/cloudformation"). Declared as group-owned
   # tmpfiles dirs so systemd-tmpfiles doesn't leave them root:root 0755 when
@@ -100,7 +92,7 @@ let
     fetch_mirror \
       ${lib.escapeShellArg repo.remote} \
       ${lib.escapeShellArg (mirrorFor repo)} \
-      ${if (repo.shallow or true) then "1" else "0"} \
+      ${if repo.shallow then "1" else "0"} \
       ${lib.escapeShellArg (repo.revision or "")}
   '') headlessRepos;
 
