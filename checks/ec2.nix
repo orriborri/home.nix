@@ -333,4 +333,24 @@
         bash ${../nixos/tests/checkout-update.sh}
         touch $out
       '';
+
+  # The launch-ec2 package and the vault-sync / pinned-repo scripts are
+  # tested in Python; run those suites on every check.
+  python-tests =
+    pkgs.runCommand "check-python-tests"
+      {
+        nativeBuildInputs = [
+          pkgs.python3
+          pkgs.git
+        ];
+      }
+      ''
+        export HOME=$TMPDIR PYTHONDONTWRITEBYTECODE=1
+        # The vault-sync tests commit; the sandbox has no git identity.
+        export GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@localhost
+        export GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@localhost
+        cp -r ${../nixos} nixos && chmod -R u+w nixos
+        cd nixos && python3 -m unittest discover -s tests
+        touch $out
+      '';
 }
