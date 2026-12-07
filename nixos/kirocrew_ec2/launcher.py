@@ -862,8 +862,7 @@ systemctl is-active --quiet code-review-graph-daemon.service
 
     def _print_result(self, state: InstanceState, failures: list[str]) -> None:
         print(f"\n✓ Done — instance {state.instance_id} is deployed")
-        print(f"  Portal:   {self.script_dir / 'launch-ec2'} portal")
-        print(f"            {self.script_dir / 'launch-portal'}")
+        print(f"  Claude:   {self.script_dir / 'launch-ec2'} claude")
         print(f"  Connect:  {self.script_dir / 'launch-ec2'} connect")
         print(f"  SSH:      {self.script_dir / 'launch-ec2'} ssh")
         if failures:
