@@ -6,7 +6,6 @@ import re
 from typing import Sequence
 
 from .models import (
-    AUTH_TARGETS,
     COMMANDS,
     TICKET_COMMANDS,
     TICKET_PATTERN,
@@ -17,19 +16,14 @@ from .models import (
 
 def parse_arguments(argv: Sequence[str]) -> Arguments:
     aliases = {
-        "--portal": "portal",
         "--obsidian": "obsidian",
         "--stop": "stop",
         "--destroy": "destroy",
         "--rebuild": "rebuild",
         "--resize": "resize",
         "--new": "new",
-        "--migrate-kirocrew": "migrate-kirocrew",
-        "--sync-state": "sync-state",
         "--ssh": "ssh",
         "--connect": "connect",
-        "--token": "token",
-        "--codex": "codex",
         "--claude": "claude",
     }
     normalized = [aliases.get(argument, argument) for argument in argv]
@@ -39,21 +33,6 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
     command = selected_commands[0] if selected_commands else "start"
     if selected_commands:
         normalized.remove(command)
-
-    auth_target: str | None = None
-    if command == "auth":
-        targets = [argument for argument in normalized if argument in AUTH_TARGETS]
-        if len(targets) > 1:
-            raise LauncherError(
-                "auth takes at most one target "
-                f"({', '.join(AUTH_TARGETS)}); pass none to do all of them"
-            )
-        # No target means every target. Authorising one at a time was busywork:
-        # the flow is idempotent per target (a token that already probes valid
-        # is left alone), so doing all of them is the useful default.
-        auth_target = targets[0] if targets else None
-        if auth_target:
-            normalized.remove(auth_target)
 
     # `resize` takes the target instance type as a bare positional
     # (`resize t4g.2xlarge`). Pull it out here so the generic positional parse
@@ -106,12 +85,9 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
         epilog=(
             "commands:\n"
             "  start              launch or resume and rebuild (default)\n"
-            "  portal             start or resume and open http://127.0.0.1:7780\n"
             "  obsidian           start or resume and open Obsidian at https://127.0.0.1:14500\n"
             "  connect            open a direct SSM session to the instance\n"
             "  ssh                open interactive shell with X11 forwarding\n"
-            "  token              print a KiroCrew dashboard access URL (with auth token)\n"
-            "  codex              forward the remote Codex app-server on localhost:4500\n"
             "  claude             log in and start Claude Remote Control (env: kirocrew)\n"
             "  analyze TICKET     run /analyze-ticket TICKET in a sandboxed Claude session\n"
             "                     on this terminal (e.g. analyze RP-123)\n"
@@ -123,11 +99,7 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
             "  resize TYPE        stop, change instance type, and restart\n"
             "                     (e.g. resize t4g.2xlarge). Preserves the disk\n"
             "                     and all state; the instance briefly goes down.\n"
-            "  new                launch a new instance\n"
-            "  migrate-kirocrew   migrate local KiroCrew state to the instance\n"
-            "  sync-state         sync local kirocrew config and workspace to remote\n"
-            "  auth [target]      run MCP OAuth locally and install the token on the gateway\n"
-            "                     (no target = all of them; targets: linear, metabase)"
+            "  new                launch a new instance"
         ),
     )
     parser.add_argument("legacy_profile", nargs="?")
@@ -140,19 +112,7 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
         "--instance-type", dest="instance_type_option", help="EC2 instance type"
     )
     parser.add_argument("--ami", dest="ami_option", help="AMI ID")
-    parser.add_argument(
-        "--yes", action="store_true", help="skip confirmation for migrate-kirocrew"
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="auth: clear the cached token first to force a fresh browser login",
-    )
     parsed = parser.parse_args(normalized)
-    if parsed.yes and command != "migrate-kirocrew":
-        parser.error("--yes is only valid with migrate-kirocrew")
-    if parsed.force and command != "auth":
-        parser.error("--force is only valid with auth")
     if command in TICKET_COMMANDS:
         if not ticket:
             parser.error(
@@ -174,8 +134,5 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
         region=parsed.region_option or parsed.legacy_region,
         instance_type=resolved_instance_type,
         ami=parsed.ami_option or parsed.legacy_ami,
-        assume_yes=parsed.yes,
-        auth_target=auth_target,
-        force=parsed.force,
         ticket=ticket,
     )

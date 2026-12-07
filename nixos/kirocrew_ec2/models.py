@@ -14,62 +14,10 @@ DEFAULT_AMI = "ami-0cdce1c7f7fa96c0d"
 KEY_NAME = "kirocrew"
 ROLE_NAME = "kirocrew-ssm"
 SECURITY_GROUP_NAME = "kirocrew-ssm"
-PORTAL_PORT = "5476"
-PORTAL_LOCAL_PORT = "7780"
 # Xpra HTML5 endpoint for browser Obsidian (kirocrew-obsidian-xpra.nix). The
 # service binds 127.0.0.1:14500 on the instance over TLS; `launch-ec2 obsidian`
 # forwards it to the same local port and opens the browser.
 OBSIDIAN_PORT = "14500"
-# Shared code repository tree on the instance. Repos are cloned/pulled here by
-# orre and edited by the kirocrew gateway agent; the tree is owned
-# orre:code-writers and setgid so both identities can read and write it (see
-# kirocrew-code.nix and kirocrew-security.nix).
-REMOTE_CODE_DIR = "/var/lib/code"
-# Legacy code-tree roots that earlier deploys pinned into the gateway's session
-# state (session_map.json, recent_projects.json, and per-session .jsonl project
-# headers). After the move to REMOTE_CODE_DIR these paths became stale, and a
-# session whose project points at a non-existent read-only path crashes on
-# resume. `launch-ec2` rewrites this prefix to REMOTE_CODE_DIR on every deploy
-# so the migration is self-healing.
-#
-# Only /home/orre/code is listed: the move preserved the sub-path
-# (/home/orre/code/readpeak/... -> /var/lib/code/readpeak/...), so the rewrite
-# is a safe prefix swap. Other historical roots (e.g. /home/orre/Repos) are NOT
-# included because their sub-paths do not map cleanly onto the new tree.
-LEGACY_CODE_DIRS = (
-    "/home/orre/code",
-)
-# Writable Obsidian vault on the instance, owned by kirocrew (see
-# kirocrew-vault-git.nix). Registered as a gateway project directory so the agent
-# can read and write vault notes.
-REMOTE_VAULT_DIR = "/var/lib/vault"
-# KiroCrew gateway service user's home on headless hosts (see
-# kirocrew-services.nix). The gateway reads MCP OAuth tokens from
-# REMOTE_MCP_AUTH_DIR under this home.
-REMOTE_KIROCREW_HOME = "/var/lib/kirocrew"
-# Source-built gateway CLI under the kirocrew service user's home (see
-# kirocrew-services.nix: kirocrewSourceBin). `launch-ec2 token` invokes this to
-# mint a dashboard access URL on headless hosts.
-REMOTE_KIROCREW_BIN = (
-    "/var/lib/kirocrew/.local/share/kirocrew-source/current/.venv/bin/kirocrew"
-)
-REMOTE_MCP_AUTH_DIR = "/var/lib/kirocrew/.mcp-auth/mcp-remote-v1"
-# Local mcp-remote OAuth cache. `npx mcp-remote <url>` completes the browser
-# flow and writes the cached token here on the workstation.
-LOCAL_MCP_AUTH_DIR = "~/.mcp-auth/mcp-remote-v1"
-# Remote MCP endpoints reached through mcp-remote. Used by `launch-ec2 auth`.
-# Linear removed SSE support; the current endpoint is the streamable HTTP /mcp.
-AUTH_SERVER_URLS = {
-    "linear": "https://mcp.linear.app/mcp",
-    "metabase": "https://metabase.readpeak.com/api/metabase-mcp",
-}
-# 1Password agent socket bridge. When the portal is open, the launcher forwards
-# the operator's local 1Password agent socket to REMOTE_AGENT_SOCKET on the box
-# (as orre). A systemd relay there re-exposes it to the kirocrew gateway so the
-# agent can push to git — gated by a 1Password approval prompt — ONLY while the
-# portal session is alive.
-LOCAL_1P_AGENT_SOCKET = "~/.1password/agent.sock"
-REMOTE_AGENT_SOCKET = "/run/kirocrew-agent/orre-1p.sock"
 # Claude Remote Control on the instance (see kirocrew-claude-remote.nix). The
 # claude-remote unit stays inactive until this credentials file exists, and the
 # uid reaches the internet only through the loopback egress proxy.
@@ -102,7 +50,6 @@ GITLAB_ED25519_KEY = (
 )
 COMMANDS = (
     "start",
-    "portal",
     "obsidian",
     "connect",
     "stop",
@@ -110,23 +57,13 @@ COMMANDS = (
     "rebuild",
     "resize",
     "new",
-    "migrate-kirocrew",
-    "sync-state",
     "ssh",
-    "auth",
-    "token",
-    "codex",
     "claude",
     "analyze",
     "implement",
 )
 # Commands that take a ticket ID as their first bare positional.
 TICKET_COMMANDS = ("analyze", "implement")
-AUTH_TARGETS = ("linear", "metabase")
-# Freshness floor for a cached OAuth token, re-exported from the probe module so
-# there is exactly one definition. See token_probe for why it is capped by each
-# token's own lifetime.
-from .token_probe import DEFAULT_MIN_REMAINING_SECS as AUTH_MIN_REMAINING_SECS  # noqa: E402
 CONFIG_KEYS = {
     "DEFAULT_PROFILE",
     "DEFAULT_REGION",
@@ -146,9 +83,6 @@ class Arguments:
     region: str | None
     instance_type: str | None
     ami: str | None
-    assume_yes: bool
-    auth_target: str | None = None
-    force: bool = False
     ticket: str | None = None
 
 

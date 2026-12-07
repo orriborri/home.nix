@@ -347,45 +347,6 @@ class RemoteHost:
             f"-o ProxyCommand={shlex.quote(self.proxy_command())}"
         )
 
-    def agent_forward_popen(
-        self,
-        remote_socket: str,
-        local_socket: str,
-        user: str = "orre",
-    ) -> subprocess.Popen[bytes]:
-        """Start a backgrounded ssh session that forwards the local 1Password
-        agent socket to a fixed path on the box (as `user`, so the socket is
-        owned by that user). Returns the Popen so the caller can terminate it.
-
-        While this session is alive, a relay on the box re-exposes the socket
-        to the kirocrew gateway, letting the agent push to git — gated by a
-        1Password approval prompt on the local machine. Killing the process
-        (e.g. when the portal tunnel closes) revokes that ability.
-
-        Uses `-N` (no remote command) and StreamLocalBindUnlink so a stale
-        socket from a previous session is replaced cleanly.
-        """
-        command = [
-            "ssh",
-            "-N",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            f"ProxyCommand={self.proxy_command()}",
-            "-i",
-            str(self.key_file),
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "StreamLocalBindUnlink=yes",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-R",
-            f"{remote_socket}:{local_socket}",
-            f"{user}@{self.instance_id}",
-        ]
-        return subprocess.Popen(command)
-
     def portal(self, port: str, local_port: str | None = None) -> None:
         bind_port = int(local_port or port)
         killed = free_local_port(bind_port, instance_id=self.instance_id)

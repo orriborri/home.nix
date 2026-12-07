@@ -1,9 +1,8 @@
-"""Regression tests for the SSM-only portal/Obsidian launcher flows.
+"""Regression tests for the SSM-only launcher flows.
 
-These cover the Step 1 acceptance criteria from repair-plan.md: portal and
-Obsidian forwarding, reconnect, the missing Session Manager plugin case,
-cancellation, and optional 1Password agent-forward cleanup. They also assert
-that no Tailscale code path survives.
+These cover Obsidian forwarding, reconnect, the missing Session Manager
+plugin case, the age-key bootstrap, Claude Remote Control and the ticket
+commands. They also assert that no Tailscale code path survives.
 
 The tests drive Launcher methods in isolation. Launcher.__init__ talks to AWS,
 so we build a bare instance with object.__new__ and inject only the attributes
@@ -11,6 +10,7 @@ the methods under test touch (script_dir plus a fake RemoteHost).
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -24,38 +24,8 @@ from kirocrew_ec2 import launcher as launcher_module
 from kirocrew_ec2.launcher import Launcher
 from kirocrew_ec2.models import (
     OBSIDIAN_PORT,
-    PORTAL_LOCAL_PORT,
-    PORTAL_PORT,
     LauncherError,
 )
-
-
-class FakeAgentForward:
-    """Stand-in for the ssh -R Popen handle returned by _start_agent_forward."""
-
-    def __init__(self, *, alive: bool = True, wait_raises: bool = False) -> None:
-        self._alive = alive
-        self._wait_raises = wait_raises
-        self.terminated = False
-        self.killed = False
-        self.waited = False
-
-    def poll(self):
-        return None if self._alive else 0
-
-    def terminate(self):
-        self.terminated = True
-        self._alive = False
-
-    def kill(self):
-        self.killed = True
-        self._alive = False
-
-    def wait(self, timeout=None):
-        self.waited = True
-        if self._wait_raises:
-            raise launcher_module.subprocess.TimeoutExpired(cmd="ssh", timeout=timeout)
-        return 0
 
 
 class FakeRemote:
@@ -94,74 +64,6 @@ class TailscaleRemovalTests(unittest.TestCase):
             self.assertNotIn("tailscale", text.lower(), name)
             self.assertNotIn("ttyd", text.lower(), name)
             self.assertNotIn("7681", text, name)
-
-
-class PortalFlowTests(unittest.TestCase):
-    def setUp(self):
-        self.remote = FakeRemote()
-        self.launcher = make_launcher(self.remote)
-
-    def test_portal_uses_ssm_forward_and_cleans_up_agent(self):
-        agent = FakeAgentForward(alive=True)
-        self.launcher._start_agent_forward = lambda remote: agent  # type: ignore
-        # Stand in for the blocking reconnect loop: prove the SSM tunnel path
-        # runs (never a direct URL), then return as if Ctrl+C ended it.
-        forwarded: list[tuple[str, str]] = []
-        self.launcher._forward_with_reconnect = (  # type: ignore
-            lambda remote, rport, lport, *, label: forwarded.append((rport, lport))
-        )
-        with mock.patch.object(launcher_module.shutil, "which", return_value="/usr/bin/smp"):
-            self.launcher._open_portal(state=object())
-        self.assertEqual(forwarded, [(PORTAL_PORT, PORTAL_LOCAL_PORT)])
-        # Agent forward is torn down when the portal returns.
-        self.assertTrue(agent.terminated)
-        self.assertTrue(agent.waited)
-
-    def test_portal_without_agent_socket_still_forwards(self):
-        self.launcher._start_agent_forward = lambda remote: None  # type: ignore
-        forwarded: list[tuple[str, str]] = []
-        self.launcher._forward_with_reconnect = (  # type: ignore
-            lambda remote, rport, lport, *, label: forwarded.append((rport, lport))
-        )
-        with mock.patch.object(launcher_module.shutil, "which", return_value="/usr/bin/smp"):
-            self.launcher._open_portal(state=object())
-        self.assertEqual(forwarded, [(PORTAL_PORT, PORTAL_LOCAL_PORT)])
-
-    def test_portal_requires_session_manager_plugin(self):
-        agent = FakeAgentForward(alive=True)
-        self.launcher._start_agent_forward = lambda remote: agent  # type: ignore
-        self.launcher._forward_with_reconnect = (  # type: ignore
-            lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not forward"))
-        )
-        with mock.patch.object(launcher_module.shutil, "which", return_value=None), \
-             self.assertRaises(LauncherError):
-            self.launcher._open_portal(state=object())
-        # Even on the early error, the agent forward must be cleaned up.
-        self.assertTrue(agent.terminated)
-
-    def test_portal_cleans_up_agent_on_cancellation(self):
-        agent = FakeAgentForward(alive=True)
-        self.launcher._start_agent_forward = lambda remote: agent  # type: ignore
-
-        def cancel(remote, rport, lport, *, label):
-            raise KeyboardInterrupt
-
-        self.launcher._forward_with_reconnect = cancel  # type: ignore
-        with mock.patch.object(launcher_module.shutil, "which", return_value="/usr/bin/smp"), \
-             self.assertRaises(KeyboardInterrupt):
-            self.launcher._open_portal(state=object())
-        self.assertTrue(agent.terminated)
-
-    def test_portal_agent_cleanup_kills_on_timeout(self):
-        agent = FakeAgentForward(alive=True, wait_raises=True)
-        self.launcher._start_agent_forward = lambda remote: agent  # type: ignore
-        self.launcher._forward_with_reconnect = (  # type: ignore
-            lambda remote, rport, lport, *, label: None
-        )
-        with mock.patch.object(launcher_module.shutil, "which", return_value="/usr/bin/smp"):
-            self.launcher._open_portal(state=object())
-        self.assertTrue(agent.terminated)
-        self.assertTrue(agent.killed)
 
 
 class ObsidianFlowTests(unittest.TestCase):
@@ -211,12 +113,12 @@ class ReconnectLoopTests(unittest.TestCase):
         with mock.patch.object(launcher_module.time, "sleep", return_value=None), \
              self.assertRaises(KeyboardInterrupt):
             self.launcher._forward_with_reconnect(
-                self.remote, PORTAL_PORT, PORTAL_LOCAL_PORT, label="Portal"
+                self.remote, OBSIDIAN_PORT, OBSIDIAN_PORT, label="Obsidian"
             )
         # Re-established the tunnel on each drop before Ctrl+C stopped it.
         self.assertEqual(len(self.remote.portal_calls), 3)
         self.assertTrue(
-            all(call == (PORTAL_PORT, PORTAL_LOCAL_PORT) for call in self.remote.portal_calls)
+            all(call == (OBSIDIAN_PORT, OBSIDIAN_PORT) for call in self.remote.portal_calls)
         )
 
     def test_reconnect_survives_launcher_error_then_retries(self):
@@ -232,7 +134,7 @@ class ReconnectLoopTests(unittest.TestCase):
         with mock.patch.object(launcher_module.time, "sleep", return_value=None), \
              self.assertRaises(KeyboardInterrupt):
             self.launcher._forward_with_reconnect(
-                self.remote, PORTAL_PORT, PORTAL_LOCAL_PORT, label="Portal"
+                self.remote, OBSIDIAN_PORT, OBSIDIAN_PORT, label="Obsidian"
             )
         self.assertEqual(calls["n"], 2)
 
@@ -252,9 +154,9 @@ class FakeKeyRemote:
         if command.startswith("test -s "):
             path = command.split()[2]
             out = "yes" if path in self.present else "no"
-            return launcher_module.subprocess.CompletedProcess(command, 0, out + "\n", "")
+            return subprocess.CompletedProcess(command, 0, out + "\n", "")
         self.writes.append((command, input_text))
-        return launcher_module.subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
 
 
 class AgeKeyBootstrapTests(unittest.TestCase):
@@ -300,37 +202,6 @@ class AgeKeyBootstrapTests(unittest.TestCase):
             self.launcher._bootstrap_age_key(FakeKeyRemote(set()))  # type: ignore[arg-type]
 
 
-class SyncStateTests(unittest.TestCase):
-    """sync-state pushes config.json and the workspace, never skills (K2)."""
-
-    def test_skills_are_not_pushed(self) -> None:
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as home:
-            crew = Path(home) / ".kiro" / "crew"
-            (crew / "skills" / "foo").mkdir(parents=True)
-            (crew / "skills" / "foo" / "SKILL.md").write_text("---\nname: foo\n---\n")
-            (crew / "workspace" / "memory").mkdir(parents=True)
-
-            remote = FakeKeyRemote(present=set())
-            launcher = object.__new__(Launcher)
-            launcher._remote = lambda state: remote  # type: ignore[assignment]
-            sent: list[str] = []
-            launcher._send_directory = (  # type: ignore[assignment]
-                lambda r, local_path, remote_rel: sent.append(remote_rel)
-            )
-
-            with mock.patch.object(Path, "home", return_value=Path(home)), \
-                    mock.patch("builtins.print"):
-                launcher._sync_state(object())
-
-        self.assertEqual(sent, [".kiro/crew/workspace/memory"])
-        self.assertFalse(
-            [cmd for cmd, _ in remote.writes if "skills" in cmd],
-            "sync-state still talks to the remote skills directory",
-        )
-
-
 class FakeClaudeRemote:
     """Simulates the instance side of `launch-ec2 claude`.
 
@@ -366,13 +237,13 @@ class FakeClaudeRemote:
         self.commands.append(command)
         if command.startswith("test -e ") and command.endswith("/analysis.md"):
             code = 0 if getattr(self, "analysis", False) else 1
-            return launcher_module.subprocess.CompletedProcess(command, code, "", "")
+            return subprocess.CompletedProcess(command, code, "", "")
         if command.startswith("test -e "):
             code = 0 if self.logged_in else 1
-            return launcher_module.subprocess.CompletedProcess(command, code, "", "")
+            return subprocess.CompletedProcess(command, code, "", "")
         if "systemctl start repo-fetch.service" in command:
             out = getattr(self, "sync_report", "")
-            return launcher_module.subprocess.CompletedProcess(command, 0, out, "")
+            return subprocess.CompletedProcess(command, 0, out, "")
         if "systemctl restart claude-remote" in command:
             if not self.trusted:
                 out = "untrusted\n"
@@ -382,8 +253,8 @@ class FakeClaudeRemote:
                 out = "failed\nMain process exited, code=exited, status=1/FAILURE\n"
             else:
                 out = "running\nhttps://claude.ai/code/session_x\n"
-            return launcher_module.subprocess.CompletedProcess(command, 0, out, "")
-        return launcher_module.subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, out, "")
+        return subprocess.CompletedProcess(command, 0, "", "")
 
     def interactive(self, user, command):
         self.interactive_calls.append((user, command))
