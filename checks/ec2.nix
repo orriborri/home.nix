@@ -188,9 +188,9 @@
         echo "$tmpfiles" | grep -qx 'L+ /var/lib/claude-remote/.claude/skills - - - - /etc/claude-remote/skills' \
           || fail "skills are not linked into the uid's ~/.claude"
         [ -d "$skills" ] || fail "no /etc/claude-remote/skills"
-        for s in tdd code-review; do
-          [ "$(readlink "$skills/$s")" = "/var/lib/code/mattpocock-skills/skills/engineering/$s" ] \
-            || fail "skill $s links to '$(readlink "$skills/$s")'"
+        for s in engineering/tdd engineering/code-review in-progress/retro; do
+          [ "$(readlink "$skills/''${s#*/}")" = "/var/lib/code/mattpocock-skills/skills/$s" ] \
+            || fail "skill ''${s#*/} links to '$(readlink "$skills/''${s#*/}")'"
         done
         # Our own skills ship from the store (agent-pipeline issue 06 on).
         at="$skills/analyze-ticket/SKILL.md"

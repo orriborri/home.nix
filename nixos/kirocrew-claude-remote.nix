@@ -30,11 +30,14 @@ let
     repo: repo.path == "code/mattpocock-skills"
   ) (throw "repos.toml has no code/mattpocock-skills entry") manifest.repos;
   mattpocockSkill =
-    name: "${manifest.destinationFor "/var/lib/code" mattpocock}/skills/engineering/${name}";
+    category: name: "${manifest.destinationFor "/var/lib/code" mattpocock}/skills/${category}/${name}";
   # Our own skills ship from ./claude-remote-skills in the store.
   ownSkill = name: ./claude-remote-skills + "/${name}";
   skills = pkgs.linkFarm "claude-remote-skills" (
-    lib.genAttrs [ "tdd" "code-review" ] mattpocockSkill
+    lib.genAttrs [ "tdd" "code-review" ] (mattpocockSkill "engineering")
+    // {
+      retro = mattpocockSkill "in-progress" "retro";
+    }
     // lib.genAttrs [ "analyze-ticket" "implement-ticket" ] ownSkill
   );
 
