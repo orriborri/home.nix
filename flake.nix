@@ -67,6 +67,7 @@
           };
           modules = [
             ./home.nix
+            claudeCodeFromLlmAgents
             ./codex-policy.nix
             {
               home.username = username;
@@ -98,11 +99,22 @@
         }
       ];
 
+      # nixpkgs' claude-code trails upstream by weeks; llm-agents tracks it
+      # daily. Same option name in NixOS and Home Manager, so both take it.
+      claudeCodeFromLlmAgents = {
+        nixpkgs.overlays = [
+          (_: prev: {
+            inherit (llm-agents.packages.${prev.stdenv.hostPlatform.system}) claude-code;
+          })
+        ];
+      };
+
       # Shared Home Manager module set for all KiroCrew NixOS outputs.
       # Imported by EC2 and AMI — keeps them in sync so adding/removing
       # a KiroCrew module means editing one place.
       kirocrewModules = [
         ./home.nix
+        claudeCodeFromLlmAgents
         ./kirocrew-config.nix
         ./pasta-service.nix
         sops-nix.homeManagerModules.sops
@@ -289,6 +301,7 @@
         modules = [
           ./nixos/kirocrew-ec2.nix
           ./nixos/kirocrew.nix
+          claudeCodeFromLlmAgents
           sops-nix.nixosModules.sops
           home-manager.nixosModules.home-manager
           {
@@ -320,6 +333,7 @@
         modules = [
           ./nixos/kirocrew-ec2.nix
           ./nixos/kirocrew.nix
+          claudeCodeFromLlmAgents
           sops-nix.nixosModules.sops
           home-manager.nixosModules.home-manager
           {
@@ -350,6 +364,7 @@
         modules = [
           ./nixos/kirocrew-ec2.nix
           ./nixos/kirocrew.nix
+          claudeCodeFromLlmAgents
           sops-nix.nixosModules.sops
           home-manager.nixosModules.home-manager
           {
