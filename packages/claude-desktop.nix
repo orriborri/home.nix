@@ -1,6 +1,26 @@
 { pkgs, llm-agents, ... }:
 let
-  claude-desktop = llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop;
+  # The app runs xdg-open with a fixed PATH (/usr/bin:/bin:...), not the
+  # wrapper's, and the sandbox's /usr/bin has neither xdg-open nor a browser.
+  # Hand links to the host through the desktop portal instead.
+  # shortcut: OpenURI takes URLs only; local files need OpenFile with an fd.
+  xdgOpenPortal = pkgs.writeShellScriptBin "xdg-open" ''
+    exec ${pkgs.systemdMinimal}/bin/busctl --user call org.freedesktop.portal.Desktop \
+      /org/freedesktop/portal/desktop org.freedesktop.portal.OpenURI \
+      OpenURI 'ssa{sv}' "" "$1" 0
+  '';
+  claude-desktop =
+    llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop.override
+      (prev: {
+        buildFHSEnv =
+          args:
+          prev.buildFHSEnv (
+            args
+            // {
+              targetPkgs = p: args.targetPkgs p ++ [ xdgOpenPortal ];
+            }
+          );
+      });
   # The bwrap sandbox replaces /usr, so the host's /etc/fonts/conf.d (symlinks
   # into /usr/share/fontconfig) loads nothing: no family aliases, no
   # ~/.config/fontconfig. Point fontconfig at nixpkgs' own conf.d instead; its
