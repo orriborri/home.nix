@@ -29,6 +29,8 @@ let
     # Linear GraphQL API: analyze-ticket reads the ticket with
     # LINEAR_API_KEY (kirocrew-claude-remote.nix)
     "api.linear.app"
+    # AWS documentation (read): the aws-* skills cite it
+    "docs.aws.amazon.com"
     # standard NixOS hosts, so nix-shell -p and substitution work
     "cache.nixos.org"
     "channels.nixos.org"

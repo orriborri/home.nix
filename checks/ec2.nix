@@ -97,12 +97,13 @@
           registry.npmjs.org pypi.org files.pythonhosted.org crates.io \
           index.crates.io static.crates.io github.com codeload.github.com \
           objects.githubusercontent.com cache.nixos.org channels.nixos.org \
-          releases.nixos.org tarballs.nixos.org gitlab.com api.linear.app; do
+          releases.nixos.org tarballs.nixos.org gitlab.com api.linear.app \
+          docs.aws.amazon.com; do
           want="^$(printf '%s' "$h" | sed 's/\./\\./g')\$"
           grep -qxF "$want" "$filter" || fail "filter lacks $want"
         done
         ! grep -q '169' "$filter" || fail "filter admits IMDS"
-        [ "$(grep -c . "$filter")" = 19 ] || fail "filter has entries beyond the 19 allowed hosts"
+        [ "$(grep -c . "$filter")" = 20 ] || fail "filter has entries beyond the 20 allowed hosts"
         touch $out
       '';
 
