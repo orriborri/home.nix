@@ -157,9 +157,11 @@ in
   # /etc entries are symlinks into the store, so the uid cannot edit these.
   environment.etc = {
     "claude-remote/gitconfig".text = ''
+      # mononode's push rule only accepts committer emails verified on the
+      # token owner's account; Co-Authored-By marks the agent's commits.
       [user]
-        name = Claude (kirocrew)
-        email = kirocrew@readpeak
+        name = Oscar Henriksson
+        email = oscar.henriksson@readpeak.com
       [url "https://gitlab.com/"]
         insteadOf = git@gitlab.com:
         insteadOf = ssh://git@gitlab.com/
