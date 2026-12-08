@@ -190,7 +190,7 @@
         echo "$tmpfiles" | grep -qx 'L /var/lib/claude-remote-skills - - - - /etc/claude-remote/skills' \
           || fail "the skills directory does not start as the store skills"
         [ -d "$skills" ] || fail "no /etc/claude-remote/skills"
-        for s in engineering/tdd engineering/code-review in-progress/retro; do
+        for s in engineering/tdd engineering/code-review engineering/retro; do
           [ "$(readlink "$skills/''${s#*/}")" = "/var/lib/code/mattpocock-skills/skills/$s" ] \
             || fail "skill ''${s#*/} links to '$(readlink "$skills/''${s#*/}")'"
         done

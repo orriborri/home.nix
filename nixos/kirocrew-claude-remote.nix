@@ -36,7 +36,7 @@ let
   skills = pkgs.linkFarm "claude-remote-skills" (
     lib.genAttrs [ "tdd" "code-review" ] (mattpocockSkill "engineering")
     // {
-      retro = mattpocockSkill "in-progress" "retro";
+      retro = mattpocockSkill "engineering" "retro";
     }
     // lib.genAttrs [ "analyze-ticket" "implement-ticket" ] ownSkill
   );

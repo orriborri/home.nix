@@ -98,12 +98,13 @@ path = "code/pasta"
 # ─── Agent skills ─────────────────────────────────────────────────
 
 # Matt Pocock's engineering skills (agentskills.io format). claude-remote
-# links its tdd and code-review skills from this pinned checkout
-# (nixos/kirocrew-claude-remote.nix). Not code — exclude it from the Code
+# links its tdd, code-review and retro skills from this pinned checkout
+# (nixos/kirocrew-claude-remote.nix); the pin matches the laptop plugin
+# (mattpocock-skills 1.3.1). Not code — exclude it from the Code
 # Review Graph.
 [[repos]]
 remote = "https://github.com/mattpocock/skills.git"
 path = "code/mattpocock-skills"
 targets = ["headless"]
-revision = "3cca18b368ae95cdbdebbff572ccafa662551015"
+revision = "49dd158d1076134a641b33efb035946536778336"
 graph = false
