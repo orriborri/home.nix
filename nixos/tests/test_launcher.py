@@ -10,8 +10,11 @@ real StateStore in a temporary directory.
 """
 from __future__ import annotations
 
+import io
+import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +75,7 @@ class FakeRemote:
         self.age_keys = age_keys or set()
         self.commands: list[str] = []
         self.writes: list[tuple[str, str]] = []
+        self.uploads: list[tuple[str, bytes]] = []
         self.interactive_calls: list[tuple[str, str]] = []
         self.portal_calls: list[tuple[str, str | None]] = []
         # Each portal() call pops the next outcome; an empty list means Ctrl+C.
@@ -81,10 +85,12 @@ class FakeRemote:
     def restarts(self) -> int:
         return sum("systemctl restart claude-remote" in c for c in self.commands)
 
-    def run(self, user, command, capture=False, check=True, input_text=None):
+    def run(self, user, command, capture=False, check=True, input_text=None, stdin=None):
         self.commands.append(command)
         if input_text is not None:
             self.writes.append((command, input_text))
+        if stdin is not None:
+            self.uploads.append((command, stdin.read()))
         if command.startswith("test -s "):
             return ok(command, "yes\n" if command.split()[2] in self.age_keys else "no\n")
         if command.startswith("test -e ") and command.endswith("/analysis.md"):
@@ -291,6 +297,86 @@ class AgeKeyBootstrapTests(LauncherTestCase):
         (self.tmp / ".config" / "sops" / "age" / "keys.txt").unlink()
         with self.assertRaises(LauncherError):
             self.run_launcher(["rebuild"], FakeRemote())
+
+
+class SkillSyncTests(LauncherTestCase):
+    """`rebuild` ships the laptop's skills and enabled plugins' skills."""
+
+    def setUp(self):
+        super().setUp()
+        key = self.tmp / ".config" / "sops" / "age" / "keys.txt"
+        key.parent.mkdir(parents=True)
+        key.write_text("AGE-SECRET-KEY-TEST\n")
+        self.enterContext(mock.patch.object(launcher_module.Path, "home", return_value=self.tmp))
+        self.enterContext(mock.patch.object(launcher_module.shutil, "which", return_value=None))
+        self.claude = self.tmp / ".claude"
+
+    def skill(self, directory: Path, body: str = "x") -> None:
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(body)
+
+    def plugin(self, key: str, root: Path, enabled: bool = True, skills=None) -> None:
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text()) if settings.exists() else {"enabledPlugins": {}}
+        data["enabledPlugins"][key] = enabled
+        settings.write_text(json.dumps(data))
+        installed = self.claude / "plugins" / "installed_plugins.json"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        plugins = json.loads(installed.read_text())["plugins"] if installed.exists() else {}
+        plugins[key] = [{"installPath": str(root)}]
+        installed.write_text(json.dumps({"version": 2, "plugins": plugins}))
+        if skills is not None:
+            (root / ".claude-plugin").mkdir(parents=True)
+            (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"skills": skills}))
+
+    def shipped(self, remote: FakeRemote) -> dict[str, str]:
+        uploads = [data for command, data in remote.uploads if "claude-remote-skills" in command]
+        self.assertEqual(len(uploads), 1)
+        with tarfile.open(fileobj=io.BytesIO(uploads[0])) as tar:
+            return {
+                m.name: tar.extractfile(m).read().decode()
+                for m in tar.getmembers()
+                if m.name.endswith("/SKILL.md")
+            }
+
+    def test_ships_user_and_enabled_plugin_skills(self):
+        self.skill(self.claude / "skills" / "mine")
+        (self.claude / "skills" / "synced").mkdir()  # no SKILL.md: not a skill
+        root = self.tmp / "cache" / "mp"
+        self.skill(root / "skills" / "engineering" / "tdd")
+        self.skill(root / "skills" / "deprecated" / "old")
+        self.plugin("mp@m", root, skills=["./skills/engineering/tdd"])
+        off = self.tmp / "cache" / "off"
+        self.skill(off / "skills" / "hidden")
+        self.plugin("off@m", off, enabled=False)
+        remote = FakeRemote()
+        self.run_launcher(["rebuild"], remote)
+        self.assertEqual(sorted(self.shipped(remote)), ["mine/SKILL.md", "tdd/SKILL.md"])
+
+    def test_user_skill_wins_over_plugin_skill_of_same_name(self):
+        self.skill(self.claude / "skills" / "retro", "user")
+        root = self.tmp / "cache" / "p"
+        self.skill(root / "skills" / "retro", "plugin")
+        self.plugin("p@m", root)
+        remote = FakeRemote()
+        self.run_launcher(["rebuild"], remote)
+        self.assertEqual(self.shipped(remote), {"retro/SKILL.md": "user"})
+
+    def test_symlinked_skill_ships_its_content(self):
+        target = self.tmp / "agents" / "linked"
+        self.skill(target, "linked")
+        (self.claude / "skills").mkdir(parents=True)
+        (self.claude / "skills" / "linked").symlink_to(target)
+        remote = FakeRemote()
+        self.run_launcher(["rebuild"], remote)
+        self.assertEqual(self.shipped(remote), {"linked/SKILL.md": "linked"})
+
+    def test_store_skills_go_over_shipped_ones_on_the_box(self):
+        remote = FakeRemote()
+        self.run_launcher(["rebuild"], remote)
+        script = remote.uploads[0][0]
+        self.assertLess(script.index("tar -xzf"), script.index("/etc/claude-remote/skills/*"))
+        self.assertIn("--no-same-owner", script)
 
 
 class ClaudeRemoteTests(LauncherTestCase):

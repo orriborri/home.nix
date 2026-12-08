@@ -185,8 +185,10 @@
         grep -qF 'target_branch="$default_branch"' "$instructions" || fail "CLAUDE.md lacks the default-branch MR target"
         echo "$tmpfiles" | grep -qx 'L+ /var/lib/claude-remote/.claude/CLAUDE.md - - - - /etc/claude-remote/CLAUDE.md' \
           || fail "CLAUDE.md is not linked into the uid's ~/.claude"
-        echo "$tmpfiles" | grep -qx 'L+ /var/lib/claude-remote/.claude/skills - - - - /etc/claude-remote/skills' \
+        echo "$tmpfiles" | grep -qx 'L+ /var/lib/claude-remote/.claude/skills - - - - /var/lib/claude-remote-skills' \
           || fail "skills are not linked into the uid's ~/.claude"
+        echo "$tmpfiles" | grep -qx 'L /var/lib/claude-remote-skills - - - - /etc/claude-remote/skills' \
+          || fail "the skills directory does not start as the store skills"
         [ -d "$skills" ] || fail "no /etc/claude-remote/skills"
         for s in engineering/tdd engineering/code-review in-progress/retro; do
           [ "$(readlink "$skills/''${s#*/}")" = "/var/lib/code/mattpocock-skills/skills/$s" ] \

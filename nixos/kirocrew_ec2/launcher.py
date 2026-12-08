@@ -1,8 +1,11 @@
 """Main coordinator that ties AWS resources, state, and remote host together."""
 from __future__ import annotations
 
+import json
 import shlex
 import shutil
+import tarfile
+import tempfile
 import time
 import uuid
 from datetime import datetime
@@ -38,6 +41,68 @@ AS_CLAUDE_REMOTE = (
     f"HTTPS_PROXY={CLAUDE_REMOTE_PROXY} HTTP_PROXY={CLAUDE_REMOTE_PROXY} "
 )
 CLAUDE = "/run/current-system/sw/bin/claude"
+
+CLAUDE_REMOTE_SKILLS = "/var/lib/claude-remote-skills"
+# Unpacks the skills archive on stdin into a fresh root-owned directory, puts
+# the store skills (/etc/claude-remote/skills) over any same-named entry, and
+# swaps it into place. The claude-remote uid can read it but not change it.
+SYNC_SKILLS_SCRIPT = f"""set -eu
+dest={CLAUDE_REMOTE_SKILLS}
+rm -rf "$dest.new" "$dest.old"
+install -d -m 0755 "$dest.new"
+tar -xzf - -C "$dest.new" --no-same-owner
+for s in /etc/claude-remote/skills/*; do
+  rm -rf "$dest.new/${{s##*/}}"
+  ln -s "$s" "$dest.new/"
+done
+chmod -R a+rX,go-w "$dest.new"
+if [ -e "$dest" ] || [ -L "$dest" ]; then mv -T "$dest" "$dest.old"; fi
+mv -T "$dest.new" "$dest"
+rm -rf "$dest.old"
+"""
+
+
+def local_skill_dirs(claude_dir: Path) -> dict[str, Path]:
+    """The skills this laptop's Claude loads, by directory name.
+
+    ~/.claude/skills first, then the skills of enabled plugins (their
+    plugin.json `skills` list, or skills/*/). The first of a name wins.
+    Missing files mean nothing to add, not an error.
+    """
+    found: dict[str, Path] = {}
+
+    def add(directory: Path) -> None:
+        if (directory / "SKILL.md").is_file():
+            found.setdefault(directory.name, directory)
+
+    def read_json(path: Path) -> dict:
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    user_skills = claude_dir / "skills"
+    if user_skills.is_dir():
+        for directory in sorted(user_skills.iterdir()):
+            add(directory)
+    enabled = read_json(claude_dir / "settings.json").get("enabledPlugins", {})
+    installed = read_json(claude_dir / "plugins" / "installed_plugins.json").get("plugins", {})
+    for key in sorted(name for name, on in enabled.items() if on):
+        for entry in installed.get(key, []):
+            root = Path(entry["installPath"])
+            manifest = read_json(root / ".claude-plugin" / "plugin.json")
+            if isinstance(manifest.get("skills"), list):
+                for relative in manifest["skills"]:
+                    add(root / relative)
+            elif (root / "skills").is_dir():
+                for directory in sorted((root / "skills").iterdir()):
+                    add(directory)
+    return found
+
+
+def _skip_junk(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    parts = Path(info.name).parts
+    return None if {".git", "node_modules", "__pycache__"} & set(parts) else info
 
 
 class Launcher:
@@ -677,6 +742,7 @@ fi
         remote = self._remote(state)
         self._bootstrap_age_key(remote)
         self._rebuild_nixos(remote)
+        self._sync_skills(remote)
         failures = self._sync_repositories(remote)
         self._restart_pasta(remote)
         self._setup_code_review_graph(remote)
@@ -733,6 +799,22 @@ fi
             ],
             env=inherited_environment(NIX_SSHOPTS=remote.nix_ssh_options()),
         )
+
+    def _sync_skills(self, remote: RemoteHost) -> None:
+        """Give claude-remote the skills this laptop's Claude has.
+
+        The repo is public and many skills are Readpeak-internal, so they stay
+        out of the store and are copied over on every deploy instead.
+        """
+        print("\n» Syncing Claude skills to the claude-remote user...")
+        skills = local_skill_dirs(Path.home() / ".claude")
+        with tempfile.TemporaryFile() as archive:
+            with tarfile.open(fileobj=archive, mode="w:gz", dereference=True) as tar:
+                for name, directory in skills.items():
+                    tar.add(directory, arcname=name, filter=_skip_junk)
+            archive.seek(0)
+            remote.run("root", SYNC_SKILLS_SCRIPT, stdin=archive)
+        print(f"  ✓ {len(skills)} skills synced")
 
     def _restart_pasta(self, remote: RemoteHost) -> None:
         """Start or restart the pasta daemon (system or user service)."""

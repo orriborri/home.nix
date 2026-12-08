@@ -154,7 +154,10 @@ in
     "d ${home}/.claude 0700 claude-remote claude-remote -"
     # User-level instructions every session loads; read-only (store symlink).
     "L+ ${home}/.claude/CLAUDE.md - - - - /etc/claude-remote/CLAUDE.md"
-    "L+ ${home}/.claude/skills - - - - /etc/claude-remote/skills"
+    # launch-ec2 replaces this with a root-owned directory holding the
+    # laptop's skills plus the store ones; until then, only the store ones.
+    "L /var/lib/claude-remote-skills - - - - /etc/claude-remote/skills"
+    "L+ ${home}/.claude/skills - - - - /var/lib/claude-remote-skills"
   ];
 
   # /etc entries are symlinks into the store, so the uid cannot edit these.
