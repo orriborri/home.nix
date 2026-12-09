@@ -9,7 +9,6 @@ com.bitwarden.desktop
 
 # Communication
 com.slack.Slack
-im.nheko.Nheko
 
 # Browsers
 com.google.Chrome
