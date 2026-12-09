@@ -98,6 +98,10 @@ in
     ++ lib.optionals isLinux [
       emote # GTK emoji picker (Linux-only)
     ]
+    # VS Code Insiders comes from Fedora's RPM repo; expose it as `code`.
+    ++ lib.optionals (isLinux && config.kirocrew.role == "workstation") [
+      (writeShellScriptBin "code" ''exec /usr/bin/code-insiders "$@"'')
+    ]
     ++ lib.optionals isDarwin [
       # macOS-specific packages can go here
     ];
