@@ -1,4 +1,9 @@
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 # NixOS module: the Pasta daemon, its periodic vault indexer and external
 # fetch timers, the source build they share, and the ACL grant that lets the
@@ -70,7 +75,7 @@ let
   pastaGitAskpass = pkgs.writeShellScript "pasta-git-askpass" ''
     case "$1" in
       *Username*) echo oauth2 ;;
-      *Password*) cat ${pastaHome}/secrets/gitlab-token ;;
+      *Password*) cat ${config.sops.secrets.pasta-gitlab-token.path} ;;
       *) exit 1 ;;
     esac
   '';
@@ -85,7 +90,6 @@ let
     ];
     text = ''
       set -euo pipefail
-      secrets="${pastaHome}/secrets"
       home="${pastaHome}"
 
       # Ignore any user/system git url-rewrites (e.g. https->ssh insteadOf) and
@@ -107,7 +111,7 @@ let
       # ── Slack + Linear credentials (mode 600, pasta-owned) ──────────────
       install -d -m 700 "$home/.config/slack-api" "$home/.config/linear-api"
       slack_token="''${SLACK_BOT_TOKEN:?SLACK_BOT_TOKEN unset (pasta-fetchers.env missing?)}"
-      linear_key="$(cat "$secrets/linear-api-key")"
+      linear_key="$(cat ${config.sops.secrets.pasta-linear-api-key.path})"
       # Maintain the helper's token file for environments without SOPS env.
       # The helper prefers SLACK_BOT_TOKEN when the service provides it.
       jq -n --arg t "$slack_token" '{access_token:$t}' \
@@ -119,7 +123,7 @@ let
       # ── glab auth (GitLab MR fetch) ─────────────────────────────────────
       # Feed the token via stdin; never appears in argv or the store.
       GITLAB_HOST=gitlab.com
-      glab auth login --hostname "$GITLAB_HOST" --stdin < "$secrets/gitlab-token" || \
+      glab auth login --hostname "$GITLAB_HOST" --stdin < ${config.sops.secrets.pasta-gitlab-token.path} || \
         echo "warn: glab auth login failed (MR fetch may be degraded)" >&2
 
       # ── git repos: clone/update over HTTPS with the token ───────────────
@@ -384,7 +388,7 @@ in
           Type = "simple";
           User = "pasta";
           Group = "pasta";
-          EnvironmentFile = [ "-/var/lib/pasta/secrets/pasta-fetchers.env" ];
+          EnvironmentFile = [ "-${config.sops.templates."pasta-fetchers.env".path}" ];
           # Build/refresh pasta-backend from source before starting it. First build
           # on Graviton can take a while, hence the long TimeoutStartSec below.
           ExecStartPre = "${pastaSourceBuild}/bin/pasta-source-build";
@@ -471,7 +475,7 @@ in
           Type = "oneshot";
           User = "pasta";
           Group = "pasta";
-          EnvironmentFile = [ "-/var/lib/pasta/secrets/pasta-fetchers.env" ];
+          EnvironmentFile = [ "-${config.sops.templates."pasta-fetchers.env".path}" ];
           # Build/refresh the pasta binaries + pinned config first, so this unit is
           # self-sufficient even if it fires before pasta-daemon has started once
           # (e.g. right after boot, timer-triggered). Reuses the same builder.

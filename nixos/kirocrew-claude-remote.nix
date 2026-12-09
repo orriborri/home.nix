@@ -16,7 +16,12 @@
 # The uid logs in once by hand (`launch-ec2 claude` runs it). Until
 # ~/.claude/.credentials.json exists the unit stays inactive, so there is no
 # crash loop on a fresh deploy.
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   home = "/var/lib/claude-remote";
   proxy = "http://127.0.0.1:8888";
@@ -59,8 +64,8 @@ let
     # (kirocrew-sops.nix). Optional, so the unit still starts on a box
     # without the secrets.
     EnvironmentFile = [
-      "-${home}/secrets/gitlab.env"
-      "-${home}/secrets/linear.env"
+      "-${config.sops.templates."claude-remote-gitlab.env".path}"
+      "-${config.sops.templates."claude-remote-linear.env".path}"
     ];
     IPAddressDeny = "any";
     IPAddressAllow = "localhost";

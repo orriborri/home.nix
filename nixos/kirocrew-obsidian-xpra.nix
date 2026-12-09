@@ -37,9 +37,8 @@ let
   bindHost = "127.0.0.1";
   bindPort = 14500;
 
-  # sops-provisioned Xpra password (single line). Provisioned by
-  # kirocrew-obsidian-xpra-sops secret below.
-  passwordFile = "${stateDir}/secrets/xpra-password";
+  # sops-provisioned Xpra password (single line, kirocrew-sops.nix).
+  passwordFile = config.sops.secrets.xpra-password.path;
 
   # Self-signed TLS material for the loopback listener. Generated on first
   # start into the service's private state (never leaves the host; the tunnel

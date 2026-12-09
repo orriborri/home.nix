@@ -125,6 +125,19 @@ pkgs.testers.runNixOSTest {
         imports = [
           ../kirocrew-claude-egress.nix
           ../kirocrew-claude-remote.nix
+          # sops-nix renders these on the box (kirocrew-sops.nix); the test
+          # provides the files itself and only needs their paths.
+          {
+            options.sops.templates = lib.mkOption {
+              type = lib.types.attrsOf (
+                lib.types.submodule { options.path = lib.mkOption { type = lib.types.str; }; }
+              );
+            };
+            config.sops.templates = {
+              "claude-remote-gitlab.env".path = "${home}/secrets/gitlab.env";
+              "claude-remote-linear.env".path = "${home}/secrets/linear.env";
+            };
+          }
         ];
 
         networking.hosts.${nodes.web.networking.primaryIPAddress} = [
