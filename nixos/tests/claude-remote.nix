@@ -74,9 +74,9 @@ let
     # .git is not, with no glob on the command line.
     say rg_hits "$(rg -l -F CLICK_QUEUE_URL /var/lib/code | sort | tr '\n' ' ')"
 
-    # Skills resolve through ~/.claude/skills into the code tree, read-only.
-    say skill_tdd "$(head -n 1 ${home}/.claude/skills/tdd/SKILL.md 2>&1)"
-    echo x >> ${home}/.claude/skills/tdd/SKILL.md 2>/dev/null
+    # Skills resolve through ~/.claude/skills into the store, read-only.
+    say skill_name "$(sed -n 2p ${home}/.claude/skills/analyze-ticket/SKILL.md 2>&1)"
+    echo x >> ${home}/.claude/skills/analyze-ticket/SKILL.md 2>/dev/null
     say skill_write_exit "$?"
 
     # Session instructions are linked into the uid's ~/.claude.
@@ -186,10 +186,6 @@ pkgs.testers.runNixOSTest {
             "echo CLICK_QUEUE_URL > /var/lib/code/demo/.git/probe-literal",
             "chgrp -R code-writers /var/lib/code/demo",
             "chmod -R g+rX,o-rwx /var/lib/code/demo",
-            # The pinned skills checkout repo-sync maintains (group-writable,
-            # like the real checkouts).
-            "install -d -m 2775 -g code-writers /var/lib/code/mattpocock-skills/skills/engineering/tdd",
-            "echo '# tdd-fixture' | install -m 0664 -g code-writers /dev/stdin /var/lib/code/mattpocock-skills/skills/engineering/tdd/SKILL.md",
             "install -d -m 0700 -o claude-remote -g claude-remote ${home}/secrets",
             "echo GITLAB_TOKEN=test-token | install -m 0400 -o claude-remote -g claude-remote /dev/stdin ${home}/secrets/gitlab.env",
         )
@@ -234,7 +230,7 @@ pkgs.testers.runNixOSTest {
         assert r["rg_hits"].strip() == "/var/lib/code/demo/.gitlab-ci.yml", r
 
     with subtest("skills are readable, not writable"):
-        assert r["skill_tdd"] == "# tdd-fixture", r
+        assert r["skill_name"] == "name: analyze-ticket", r
         assert r["skill_write_exit"] != "0", r
 
     with subtest("session instructions are in place"):

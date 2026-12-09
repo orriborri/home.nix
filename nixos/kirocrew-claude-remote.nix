@@ -22,23 +22,13 @@ let
   proxy = "http://127.0.0.1:8888";
   hardening = import ./kirocrew-hardening.nix;
 
-  # Skills every session loads (agent-pipeline issue 05). Matt Pocock's come
-  # from the checkout repo-sync keeps at the revision pinned in repos.toml;
-  # read-only inside the unit (ProtectSystem=strict).
-  manifest = import ../repo-manifest.nix { inherit lib; };
-  mattpocock = lib.findFirst (
-    repo: repo.path == "code/mattpocock-skills"
-  ) (throw "repos.toml has no code/mattpocock-skills entry") manifest.repos;
-  mattpocockSkill =
-    category: name: "${manifest.destinationFor "/var/lib/code" mattpocock}/skills/${category}/${name}";
-  # Our own skills ship from ./claude-remote-skills in the store.
+  # The pipeline's own skills ship from ./claude-remote-skills in the store.
+  # Everything else, Matt Pocock's tdd and code-review (which
+  # implement-ticket uses) included, comes from the laptop's skills and
+  # plugins, which launch-ec2 syncs on every deploy.
   ownSkill = name: ./claude-remote-skills + "/${name}";
   skills = pkgs.linkFarm "claude-remote-skills" (
-    lib.genAttrs [ "tdd" "code-review" ] (mattpocockSkill "engineering")
-    // {
-      retro = mattpocockSkill "engineering" "retro";
-    }
-    // lib.genAttrs [ "analyze-ticket" "implement-ticket" ] ownSkill
+    lib.genAttrs [ "analyze-ticket" "implement-ticket" ] ownSkill
   );
 
   # The sandbox every claude-remote process runs in: the unit below, and

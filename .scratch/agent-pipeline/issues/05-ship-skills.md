@@ -37,3 +37,11 @@ Review notes:
   (same as CLAUDE.md today). tmpfiles puts it back at boot and on activation.
 - Matt's `tdd` describes red → green; the mandatory refactor step lives in
   `implement-ticket` (issue 08).
+
+**2026-12-09: pin dropped.** `tdd` and `code-review` now reach the box with
+the rest of the laptop's skills: `launch-ec2 rebuild` syncs `~/.claude/skills`
+and enabled plugins' skills into root-owned `/var/lib/claude-remote-skills`.
+The mattpocock entry in `config/repos.toml` is gone, so they follow the
+laptop's mattpocock-skills plugin version instead of a pinned revision
+(owner's choice: one source over a frozen pipeline). Only `analyze-ticket`
+and `implement-ticket` still ship from the store.
